@@ -139,4 +139,11 @@ assert.ok(sandboxJs.includes('<\\\\/script'))
 assert.match(sandboxJs, /worker-src blob:/)
 assert.match(sandboxJs, /10 segundos/)
 
+const serviceWorker = readFileSync('public/sw.js', 'utf8')
+assert.match(serviceWorker, /self\.skipWaiting\(\)/)
+assert.match(serviceWorker, /self\.clients\.claim\(\)/)
+assert.match(serviceWorker, /client\.navigate\(client\.url\)/)
+const appEntry = readFileSync('src/main.tsx', 'utf8')
+assert.match(appEntry, /window\.location\.protocol !== 'file:'/)
+
 console.log('Core routing and project-edit tests passed.')

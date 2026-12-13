@@ -7,17 +7,25 @@ const APP_SHELL = [
 ]
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(APP_SHELL)))
+  event.waitUntil(
+    caches.open(CACHE)
+      .then((cache) => cache.addAll(APP_SHELL))
+      .then(() => self.skipWaiting()),
+  )
 })
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys
-        .filter((key) => key.startsWith('nomade-shell-') && key !== CACHE)
-        .map((key) => caches.delete(key))),
-    ),
-  )
+  event.waitUntil((async () => {
+    const oldCaches = (await caches.keys())
+      .filter((key) => key.startsWith('nomade-shell-') && key !== CACHE)
+    await Promise.all(oldCaches.map((key) => caches.delete(key)))
+    await self.clients.claim()
+
+    if (oldCaches.length > 0) {
+      const clients = await self.clients.matchAll({ type: 'window' })
+      await Promise.all(clients.map((client) => client.navigate(client.url)))
+    }
+  })())
 })
 
 self.addEventListener('fetch', (event) => {
