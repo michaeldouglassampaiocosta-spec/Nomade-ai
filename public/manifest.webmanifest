@@ -2,13 +2,14 @@
   "name": "NÔMADE — IA local",
   "short_name": "NÔMADE",
   "description": "Sua inteligência local e portátil.",
-  "start_url": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#090b0f",
   "theme_color": "#090b0f",
   "icons": [
     {
-      "src": "/nomade.svg",
+      "src": "./nomade.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

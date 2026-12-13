@@ -1,5 +1,10 @@
-const CACHE = 'nomade-shell-v1'
-const APP_SHELL = ['/', '/manifest.webmanifest', '/nomade.svg']
+const CACHE = 'nomade-shell-v2'
+const BASE_URL = new URL('./', self.registration.scope)
+const APP_SHELL = [
+  BASE_URL.href,
+  new URL('manifest.webmanifest', BASE_URL).href,
+  new URL('nomade.svg', BASE_URL).href,
+]
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(APP_SHELL)))
@@ -28,7 +33,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE).then((cache) => cache.put(request, copy))
         }
         return response
-      }).catch(() => caches.match('/'))
+      }).catch(() => caches.match(BASE_URL.href))
     }),
   )
 })

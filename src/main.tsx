@@ -11,7 +11,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((error: unknown) => {
+    navigator.serviceWorker.register('./sw.js', {
+      scope: './',
+    }).catch((error: unknown) => {
       console.error('Não foi possível registrar o modo offline:', error)
     })
   })

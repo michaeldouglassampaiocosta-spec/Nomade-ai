@@ -29,7 +29,9 @@ npm run build
 npm run preview
 ```
 
-O diretório `dist/` pode ser hospedado em qualquer servidor estático com HTTPS. O service worker e a instalação PWA exigem HTTPS em produção; `localhost` é permitido para desenvolvimento.
+O diretório `dist/` pode ser hospedado em qualquer servidor estático com HTTPS. O deploy do repositório no GitHub Pages é feito pelo workflow após cada push à branch `main`. O service worker e a instalação PWA exigem HTTPS em produção; `localhost` é permitido para desenvolvimento.
+
+Para instalar no celular, abra `https://michaeldouglassampaiocosta-spec.github.io/Nomade-ai/` no Chrome e escolha **Instalar app** ou **Adicionar à tela inicial** no menu do navegador.
 
 ## Conectar o Ollama
 
