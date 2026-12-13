@@ -4,6 +4,7 @@ export type EngineSource = 'gguf' | 'ollama' | 'compatible'
 export interface RouterCandidate {
   source: EngineSource
   model: string
+  id?: string
 }
 
 export interface RouteDecision {

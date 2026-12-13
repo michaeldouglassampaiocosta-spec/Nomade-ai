@@ -7,7 +7,7 @@ import {
 import { listOllamaModels, streamOllama } from './ollama'
 import { listCompatibleModels, streamCompatible } from './compatible'
 import { loadGraph, saveGraph } from './storage'
-import { deleteLocalGguf, formatBytes, loadLocalGgufFiles, loadLocalGgufInfo, saveLocalGguf, sortAndValidateGgufFiles } from './localGgufStorage'
+import { deleteLocalGgufById, formatBytes, listLocalGgufModels, loadLocalGgufFilesById, saveLocalGguf, sortAndValidateGgufFiles } from './localGgufStorage'
 import { buildDocumentContext, deleteLocalDocument, findRelevantDocuments, listLocalDocuments, readLocalDocument, replaceLocalDocuments, saveLocalDocument } from './documentMemory'
 import { decryptBackup, encryptBackup } from './backup'
 import type { LocalGgufEngine } from './localGguf'
@@ -70,8 +70,8 @@ export default function App() {
   const [lastRoute, setLastRoute] = useState<RouteDecision | null>(null)
   const [models, setModels] = useState<Array<{ name: string; size: number }>>([])
   const [model, setModel] = useState(() => localStorage.getItem('nomade-model') ?? '')
-  const [localGgufInfo, setLocalGgufInfo] = useState<LocalGgufInfo | null>(null)
-  const [localGgufLoaded, setLocalGgufLoaded] = useState(false)
+  const [localGgufList, setLocalGgufList] = useState<LocalGgufInfo[]>([])
+  const [loadedGgufId, setLoadedGgufId] = useState<string | null>(null)
   const [localGgufLoading, setLocalGgufLoading] = useState(false)
   const [localGgufStatus, setLocalGgufStatus] = useState('')
   const [localGgufUsesGpu, setLocalGgufUsesGpu] = useState(false)
@@ -88,16 +88,17 @@ export default function App() {
   const localEngineRef = useRef<LocalGgufEngine | null>(null)
   const selectedNode = graph.nodes.find((node) => node.id === selectedId) ?? null
   const engineConnected = engineKind === 'gguf'
-    ? localGgufLoaded
+    ? loadedGgufId !== null
     : engineKind === 'ollama'
       ? models.length > 0 && models.some((item) => item.name === model)
       : compatibleModels.length > 0 && compatibleModels.some((item) => item.id === compatibleModel)
   const routerCandidates: RouterCandidate[] = [
     ...models.map((item) => ({ source: 'ollama' as const, model: item.name })),
     ...compatibleModels.map((item) => ({ source: 'compatible' as const, model: item.id })),
-    ...(localGgufLoaded && localGgufInfo
-      ? [{ source: 'gguf' as const, model: localGgufInfo.files[0]?.name ?? 'GGUF local' }]
-      : []),
+    ...localGgufList
+      .slice()
+      .sort((a, b) => Number(b.id === loadedGgufId) - Number(a.id === loadedGgufId))
+      .map((item) => ({ source: 'gguf' as const, id: item.id, model: item.files[0]?.name ?? item.id })),
   ]
   const lastUserPrompt = messages.slice().reverse().find((message) => message.role === 'user')?.content ?? ''
   const routePrompt = input.trim() || lastUserPrompt
@@ -124,10 +125,10 @@ export default function App() {
 
   useEffect(() => {
     let active = true
-    loadLocalGgufInfo().then((info) => {
-      if (active) setLocalGgufInfo(info)
+    listLocalGgufModels().then((list) => {
+      if (active) setLocalGgufList(list)
     }).catch((cause: unknown) => {
-      if (active) setError(cause instanceof Error ? cause.message : 'Não foi possível consultar os modelos GGUF locais.')
+      if (active) setError(cause instanceof Error ? cause.message : 'Não foi possível listar os modelos GGUF locais.')
     })
     return () => { active = false }
   }, [])
@@ -250,30 +251,25 @@ export default function App() {
     }
   }, [apiKey, compatibleModel, compatibleUrl])
 
-  const activateLocalGguf = async (files: File[], persist: boolean) => {
+  const activateLocalGguf = async (files: File[], modelId: string) => {
     setLocalGgufLoading(true)
     setError('')
     let nextEngine: LocalGgufEngine | null = null
     try {
       setLocalGgufStatus('Validando o arquivo GGUF…')
       const sortedFiles = sortAndValidateGgufFiles(files)
-      let info = localGgufInfo
-      if (persist) {
-        info = await saveLocalGguf(sortedFiles)
-        setLocalGgufInfo(info)
-      }
-
       setLocalGgufStatus('Preparando o motor neste aparelho…')
       if (localEngineRef.current) await localEngineRef.current.close()
       localEngineRef.current = null
-      setLocalGgufLoaded(false)
+      setLoadedGgufId(null)
       const { LocalGgufEngine: Engine } = await import('./localGguf')
       nextEngine = new Engine()
       localEngineRef.current = nextEngine
-      setLocalGgufStatus(`Carregando ${info?.files[0]?.name ?? sortedFiles[0].name}…`)
+      const modelInfo = localGgufList.find((item) => item.id === modelId)
+      setLocalGgufStatus(`Carregando ${modelInfo?.files[0]?.name ?? sortedFiles[0].name}…`)
       await nextEngine.load(sortedFiles)
       setLocalGgufUsesGpu(nextEngine.supportsWebGPU())
-      setLocalGgufLoaded(true)
+      setLoadedGgufId(modelId)
       setLocalGgufStatus('Modelo carregado e pronto para uso offline.')
       setEngineKind('gguf')
     } catch (cause) {
@@ -283,38 +279,61 @@ export default function App() {
         })
       }
       if (localEngineRef.current === nextEngine) localEngineRef.current = null
-      setLocalGgufLoaded(false)
+      setLoadedGgufId(null)
       setLocalGgufStatus('Falha ao carregar o modelo.')
-      setError(cause instanceof Error ? cause.message : 'Não foi possível abrir o arquivo GGUF neste navegador.')
+      const errorMessage = cause instanceof Error ? cause.message : 'Não foi possível abrir o arquivo GGUF neste navegador.'
+      setError(errorMessage)
+      throw cause
     } finally {
       setLocalGgufLoading(false)
     }
   }
 
-  const importLocalGguf = async (files: File[]) => activateLocalGguf(files, true)
-
-  const loadSavedGguf = async () => {
+  const importLocalGguf = async (files: File[]) => {
+    setLocalGgufLoading(true)
+    setError('')
     try {
-      const files = await loadLocalGgufFiles()
-      await activateLocalGguf(files, false)
+      const sortedFiles = sortAndValidateGgufFiles(files)
+      setLocalGgufStatus('Salvando o modelo no aparelho…')
+      const saved = await saveLocalGguf(sortedFiles)
+      const updatedList = await listLocalGgufModels()
+      setLocalGgufList(updatedList)
+      await activateLocalGguf(sortedFiles, saved.id)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível reabrir o modelo GGUF salvo.')
+      setError(cause instanceof Error ? cause.message : 'Não foi possível importar o arquivo GGUF.')
+      setLocalGgufStatus('Falha ao importar o modelo.')
+    } finally {
+      setLocalGgufLoading(false)
     }
   }
 
-  const removeLocalGguf = async () => {
+  const loadSavedGguf = async (modelId: string) => {
+    setLocalGgufLoading(true)
+    try {
+      const files = await loadLocalGgufFilesById(modelId)
+      await activateLocalGguf(files, modelId)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível reabrir o modelo GGUF salvo.')
+    } finally {
+      setLocalGgufLoading(false)
+    }
+  }
+
+  const removeLocalGguf = async (modelId: string) => {
     setError('')
     try {
-      if (localEngineRef.current) await localEngineRef.current.close()
-      localEngineRef.current = null
-      await deleteLocalGguf()
-      setLocalGgufInfo(null)
-      setLocalGgufLoaded(false)
-      setLocalGgufStatus('')
-      setLocalGgufUsesGpu(false)
-      if (engineKind === 'gguf') setEngineKind('ollama')
+      if (loadedGgufId === modelId && localEngineRef.current) {
+        await localEngineRef.current.close()
+        localEngineRef.current = null
+        setLoadedGgufId(null)
+        setLocalGgufStatus('')
+        setLocalGgufUsesGpu(false)
+        if (engineKind === 'gguf') setEngineKind('ollama')
+      }
+      await deleteLocalGgufById(modelId)
+      setLocalGgufList(await listLocalGgufModels())
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível remover o GGUF deste aparelho.')
+      setError(cause instanceof Error ? cause.message : 'Não foi possível remover este GGUF do aparelho.')
     }
   }
 
@@ -455,8 +474,16 @@ export default function App() {
       }
       const candidate = decision.candidate
       if (candidate.source === 'gguf') {
+        const targetModel = localGgufList.find((item) => item.id === candidate.id)
+        if (!targetModel) throw new Error('O modelo GGUF escolhido pelo Vigia não está mais disponível neste aparelho.')
+        if (loadedGgufId !== targetModel.id || !localEngineRef.current) {
+          const files = await loadLocalGgufFilesById(targetModel.id)
+          await activateLocalGguf(files, targetModel.id)
+        }
         const localEngine = localEngineRef.current
-        if (!localEngine) throw new Error('O motor GGUF não está carregado neste aparelho.')
+        if (!localEngine) {
+          throw new Error('Não foi possível carregar o modelo GGUF escolhido pelo Vigia.')
+        }
         for await (const chunk of localEngine.chat(chatHistory)) appendChunk(chunk)
       } else if (candidate.source === 'ollama') {
         for await (const chunk of streamOllama(ollamaUrl, candidate.model, chatHistory)) appendChunk(chunk)
@@ -747,28 +774,29 @@ export default function App() {
                         if (selectedFiles.length) void importLocalGguf(selectedFiles)
                       }}
                     />
-                    <button className="discover-button" type="button" onClick={() => localFileInputRef.current?.click()} disabled={localGgufLoading}>
+                    <button className="discover-button" type="button" onClick={() => localFileInputRef.current?.click()} disabled={localGgufLoading || isLoading}>
                       {localGgufLoading ? <><LoaderCircle size={15} className="spin" /> {localGgufStatus || 'Carregando modelo…'}</> : <><Cpu size={15} /> Escolher GGUF no celular ou computador</>}
                     </button>
                     <p className="field-note">O arquivo é lido e guardado somente neste aparelho. Nenhum modelo é enviado a um servidor. Para modelos divididos, selecione todas as partes GGUF de uma vez.</p>
-                    {localGgufInfo && (
-                      <div className="local-model-card">
-                        <div className={`local-model-indicator ${localGgufLoaded ? 'ready' : ''}`}><Database size={15} /></div>
-                        <div className="local-model-summary">
-                          <strong>{localGgufInfo.files[0]?.name}</strong>
-                          <span>{formatBytes(localGgufInfo.totalBytes)} · {localGgufInfo.files.length} {localGgufInfo.files.length === 1 ? 'arquivo' : 'partes'} · salvo neste aparelho</span>
-                          {localGgufLoaded && <span className="local-model-ready"><Check size={12} /> Carregado na memória {localGgufUsesGpu ? '· WebGPU' : '· CPU'}</span>}
-                        </div>
-                        {!localGgufLoaded && (
-                          <button className="model-load-button" type="button" onClick={loadSavedGguf} disabled={localGgufLoading}>
-                            {localGgufLoading ? <LoaderCircle size={14} className="spin" /> : 'Carregar'}
+                    {localGgufList.map((item) => {
+                      const isLoaded = loadedGgufId === item.id
+                      return (
+                        <div className="local-model-card" key={item.id}>
+                          <div className={`local-model-indicator ${isLoaded ? 'ready' : ''}`}><Database size={15} /></div>
+                          <div className="local-model-summary">
+                            <strong>{item.files[0]?.name ?? item.id}</strong>
+                            <span>{formatBytes(item.totalBytes)} · {item.files.length} {item.files.length === 1 ? 'arquivo' : 'partes'} · salvo neste aparelho</span>
+                            {isLoaded && <span className="local-model-ready"><Check size={12} /> Carregado na memória {localGgufUsesGpu ? '· WebGPU' : '· CPU'}</span>}
+                          </div>
+                          <button className="model-load-button" type="button" onClick={() => void loadSavedGguf(item.id)} disabled={localGgufLoading || isLoading || isLoaded}>
+                            {localGgufLoading && !isLoaded ? <LoaderCircle size={14} className="spin" /> : 'Carregar'}
                           </button>
-                        )}
-                        <button className="model-remove-button" type="button" onClick={removeLocalGguf} disabled={localGgufLoading} aria-label="Remover modelo GGUF salvo"><Trash2 size={14} /></button>
-                      </div>
-                    )}
+                          <button className="model-remove-button" type="button" onClick={() => void removeLocalGguf(item.id)} disabled={localGgufLoading || isLoading} aria-label={`Remover modelo ${item.files[0]?.name ?? item.id}`}><Trash2 size={14} /></button>
+                        </div>
+                      )
+                    })}
                     {localGgufStatus && <p className="local-model-status" role="status">{localGgufStatus}</p>}
-                    {!localGgufInfo && <div className="model-empty"><Cpu size={16} /><span>Nenhum GGUF importado.</span><span>Comece pelo arquivo que já está salvo no seu aparelho.</span></div>}
+                    {localGgufList.length === 0 && <div className="model-empty"><Cpu size={16} /><span>Nenhum GGUF importado.</span><span>Escolha um ou mais modelos para guardar neste aparelho.</span></div>}
                     <div className="model-capacity-note"><ShieldCheck size={14} /><span>Sem limite artificial de tamanho no app. O modelo precisa caber no armazenamento e na memória disponíveis e ser compatível com llama.cpp. No computador, modelos maiores podem funcionar com RAM suficiente; no celular, comece com quantizações menores.</span></div>
                   </div>
                 ) : engineKind === 'ollama' ? (
