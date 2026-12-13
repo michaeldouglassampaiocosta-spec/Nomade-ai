@@ -5,6 +5,7 @@ The NÔMADE source is licensed under Apache-2.0. The following direct dependenci
 | Component | License |
 |---|---|
 | `@wllama/wllama` and its bundled WebAssembly runtime | MIT |
+| `@mediapipe/face_detection`, its WebAssembly runtime, and included face-detection model | Apache-2.0 |
 | React and React DOM | MIT |
 | Three.js | MIT |
 | `lucide-react` | ISC |

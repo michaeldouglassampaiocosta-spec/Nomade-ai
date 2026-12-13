@@ -7,15 +7,17 @@ NÔMADE é um app web progressivo para conversar com modelos GGUF no próprio na
 ## O que já funciona
 
 - Interface responsiva em português, instalável como PWA.
+- Leitor facial opcional com detecção local de rostos e câmera iniciada somente após consentimento explícito.
 - Sala de Pensamento com grafo 3D interativo: arraste para girar, use o scroll para aproximar e selecione nós para reforçar, suavizar, conectar ou podar.
 - Memórias e histórico de conversas guardados localmente no IndexedDB; preferências guardadas no armazenamento do navegador.
 - Importação de arquivos `.gguf` locais (incluindo shards selecionados juntos), persistência no IndexedDB e inferência com WebAssembly/WebGPU sem servidor de inferência.
 - Conector Ollama com descoberta de modelos e respostas em streaming.
 - Conector de streaming para servidores llama.cpp e APIs compatíveis.
-- Vigia classifica pedidos e prioriza APIs conectadas; desativando essa opção, usa apenas o GGUF local carregado.
+- Vigia classifica pedidos e prioriza APIs conectadas enquanto há conexão; offline, escolhe automaticamente um GGUF local disponível.
 - Biblioteca persistente local para texto, código, PDF e OCR em imagens; trechos relevantes podem ser adicionados ao contexto da conversa.
 - Backup criptografado de conversas, grafo e biblioteca para restauração manual em outro navegador/aparelho.
 - Modo demonstração sem motor conectado e app disponível offline após a primeira carga; o shell e os recursos necessários ao GGUF são pré-armazenados, enquanto os arquivos opcionais de OCR são armazenados quando usados.
+- Detector facial, modelo e runtime WebAssembly são incluídos no build e pré-armazenados para uso sem rede.
 - Indicador de conectividade e detecção básica de memória do dispositivo quando o navegador expõe essa informação.
 
 ## Executar localmente
@@ -36,7 +38,13 @@ npm run preview
 
 O diretório `dist/` pode ser hospedado em qualquer servidor estático com HTTPS. O deploy do repositório no GitHub Pages é feito pelo workflow após cada push à branch `main`. O service worker, WebGPU e a instalação PWA exigem HTTPS em produção; `localhost` é permitido para desenvolvimento.
 
-O mesmo PWA funciona em Android e PC. Para instalar, abra `https://michaeldouglassampaiocosta-spec.github.io/Nomade-ai/` no Chrome/Edge e escolha **Instalar app** no computador ou **Adicionar à tela inicial** no Android. Não é necessário criar um APK separado.
+O mesmo app funciona em Android e PC. Para usar como PWA, abra `https://michaeldouglassampaiocosta-spec.github.io/Nomade-ai/` no Chrome/Edge e escolha **Instalar app** no computador ou **Adicionar à tela inicial** no Android. Se sua estação Termux empacota o projeto como APK, gere antes os arquivos com caminhos relativos:
+
+```bash
+npm run build:android
+```
+
+O build Android fica em `dist/`; configure sua estação para empacotar esse diretório como os assets web do APK. Esse comando prepara o app e os recursos locais, mas não gera nem assina o APK. Para GitHub Pages, continue usando `npm run build`, que configura o caminho `/Nomade-ai/`.
 
 ## Usar um arquivo GGUF sem servidor
 
@@ -52,9 +60,13 @@ O armazenamento persiste no perfil do navegador enquanto os dados do site não f
 
 ## Propor e aprovar edições de código
 
-Em **Editar código**, escolha explicitamente uma pasta de projeto (requer navegador Chromium compatível com File System Access API), selecione um arquivo de código e descreva a alteração. O Vigia usa o motor selecionado para gerar uma proposta de substituição daquele único arquivo. Leia a proposta antes de aprovar: ao confirmar, o app grava uma cópia do original em `.nomade-backups/` dentro da pasta escolhida e só então salva a nova versão. Se o original mudou desde a proposta, a gravação é cancelada para evitar sobrescrever alterações.
+Em **Editar código**, escolha explicitamente uma pasta de projeto (requer navegador Chromium compatível com File System Access API), selecione um arquivo de código e descreva a alteração. O editor lê dependências relativas do arquivo selecionado e, ao abrir uma cópia do NÔMADE, consulta também o catálogo de código-fonte incluído no app e disponível offline. Arquivos grandes usam trechos e propostas SEARCH/REPLACE, aplicadas localmente sobre o original; o app não pede ao modelo para reescrever o arquivo inteiro. Revise a proposta antes de aprovar: ao confirmar, o app grava uma cópia do original em `.nomade-backups/` dentro da pasta escolhida e só então salva a nova versão. Se o original mudou desde a proposta, a gravação é cancelada para evitar sobrescrever alterações.
 
-O NÔMADE não executa o código editado, não cria commits nem publica no GitHub; revise e teste as mudanças por conta própria e faça o commit/push separadamente. Arquivos ocultos, `.git`, `node_modules`, `dist`, `build`, `vendor` e `coverage` não são percorridos; a ferramenta lista arquivos de texto suportados de até 64 KB e altera um arquivo por proposta. Se o Vigia selecionar uma API, o app pede confirmação antes de enviar o código ao endpoint, que pode ser remoto. Com GGUF local, o conteúdo permanece no aparelho; para arquivos grandes, limites de contexto do modelo podem exigir uma API ou uma edição menor.
+O app oferece uma sandbox isolada com origem opaca: HTML é pré-visualizado sem scripts e JavaScript simples roda em um worker sem DOM, com política que bloqueia rede, app e armazenamento. Ela não substitui `npm run build` nem executa projetos React/TypeScript completos; esses continuam em revisão e precisam ser validados pelo usuário antes do uso. O NÔMADE não cria commits nem publica no GitHub. Arquivos ocultos, `.git`, `node_modules`, `dist`, `build`, `vendor` e `coverage` não são percorridos; a ferramenta lista arquivos de texto suportados de até 128 KB e altera um arquivo por proposta. Se o Vigia selecionar uma API, o app pede confirmação antes de enviar código e trechos relacionados ao endpoint, que pode ser remoto. Com GGUF local, o conteúdo permanece no aparelho.
+
+## Leitor facial local
+
+Abra **Leitor facial** e toque em **Iniciar leitura** para conceder acesso à câmera. O detector MediaPipe roda neste aparelho, sem áudio, envio ou armazenamento de imagens. Ele informa presença e posição de rostos, mas **não identifica pessoas**, não cria perfis biométricos e não estima emoções. Toque em **Parar câmera** para encerrar o fluxo. A permissão de câmera exige HTTPS ou `localhost`; runtime, WASM e modelo facial são incluídos no build e no cache offline do PWA.
 
 ## Conectar o Ollama
 
@@ -75,7 +87,7 @@ O grafo não cria mais nós automáticos para cada turno da conversa. Use **Salv
 
 ## Privacidade e limites
 
-O NÔMADE não inclui modelos nem envia dados a um servidor NÔMADE. O GGUF é processado no aparelho; APIs recebem mensagens no endereço configurado, que pode ser local ou remoto. Quando há arquivos relevantes na biblioteca, seus trechos também entram no contexto e seguem para a API selecionada. Sem motor disponível, o app não gera uma resposta de IA.
+O NÔMADE não inclui modelos de linguagem nem envia dados a um servidor NÔMADE. O GGUF e a detecção facial são processados no aparelho; APIs recebem mensagens e trechos de código/documentos no endereço configurado, que pode ser local ou remoto. A câmera só é ativada após ação explícita e seus quadros não são enviados nem persistidos. Sem motor disponível, o app não gera uma resposta de IA.
 
 Não há garantia de que todo arquivo/modelo funcione em todo navegador. Armazenamento local e memória disponíveis variam por aparelho; mantenha cópias dos seus GGUFs fora do navegador. O PWA não instala modelos de terceiros: você escolhe o arquivo local. Não executa ferramentas do sistema.
 

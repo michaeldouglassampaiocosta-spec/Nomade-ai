@@ -37,14 +37,25 @@ export function routeTask(
   prompt: string,
   candidates: RouterCandidate[],
   apisEnabled: boolean,
+  isOnline = true,
 ): RouteDecision {
   const task = classifyTask(prompt)
   const apiCandidates = candidates.filter(({ source }) => source !== 'gguf')
   const localCandidates = candidates.filter(({ source }) => source === 'gguf')
-  const eligible = apisEnabled && apiCandidates.length > 0 ? apiCandidates : localCandidates
+  const eligible = !isOnline
+    ? localCandidates
+    : apisEnabled && apiCandidates.length > 0
+      ? apiCandidates
+      : localCandidates
 
   if (eligible.length === 0) {
-    return { task, candidate: null, reason: 'Nenhum motor está carregado ou conectado.' }
+    return {
+      task,
+      candidate: null,
+      reason: !isOnline
+        ? 'Sem conexão e nenhum GGUF está disponível neste aparelho.'
+        : 'Nenhum motor está carregado ou conectado.',
+    }
   }
 
   const specialization = specializationPatterns[task]
@@ -58,6 +69,8 @@ export function routeTask(
   const isApi = candidate.source !== 'gguf'
   const reason = isApi
     ? `Pedido de ${task}; APIs habilitadas têm prioridade${isSpecialized ? ` e ${candidate.model} é especializado` : ''}.`
+    : !isOnline
+      ? `Sem conexão; usando o GGUF local ${candidate.model}.`
     : apisEnabled && apiCandidates.length === 0
       ? `Nenhuma API está conectada; usando o GGUF local ${candidate.model}.`
       : `APIs desativadas; usando o GGUF local ${candidate.model}.`

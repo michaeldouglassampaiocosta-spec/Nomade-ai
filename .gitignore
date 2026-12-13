@@ -4,6 +4,8 @@ dist/
 public/wllama.wasm
 public/pdf.worker.min.mjs
 public/tesseract/
+public/face-detection/
+public/nomade-source.json
 .DS_Store
 .env
 .env.*

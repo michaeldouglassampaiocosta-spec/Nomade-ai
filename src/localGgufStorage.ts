@@ -83,26 +83,49 @@ export async function listLocalGgufModels(): Promise<LocalGgufInfo[]> {
     const store = transaction.objectStore(STORE_NAME)
     const keysReq = store.getAllKeys()
     const valsReq = store.getAll()
+    let keys: IDBValidKey[] | null = null
+    let values: StoredModel[] | null = null
+    let list: LocalGgufInfo[] = []
+    let processed = false
 
-    transaction.oncomplete = () => {
-      const keys = keysReq.result as IDBValidKey[]
-      const values = valsReq.result as StoredModel[]
-      const list: LocalGgufInfo[] = []
-      values.forEach((raw, idx) => {
+    const processRecords = () => {
+      const recordKeys = keys
+      const records = values
+      if (processed || recordKeys === null || records === null) return
+      processed = true
+      const byId = new Map<string, StoredModel>()
+      const legacyRecords: StoredModel[] = []
+      records.forEach((raw, idx) => {
         if (!raw || !Array.isArray(raw.files) || raw.files.length === 0) return
         const normalized = normalizeStoredRecord(raw)
-        list.push({
-          id: normalized.id,
-          files: normalized.files.map(({ name, size }) => ({ name, size })),
-          totalBytes: normalized.totalBytes,
-          importedAt: normalized.importedAt,
-        })
-        if (keys[idx] === LEGACY_ACTIVE_KEY) {
+        if (recordKeys[idx] === LEGACY_ACTIVE_KEY) {
           store.put(normalized, normalized.id)
           store.delete(LEGACY_ACTIVE_KEY)
-        }
+          legacyRecords.push(normalized)
+        } else byId.set(normalized.id, normalized)
       })
+      legacyRecords.forEach((record) => {
+        if (!byId.has(record.id)) byId.set(record.id, record)
+      })
+      const list: LocalGgufInfo[] = [...byId.values()].map(({ id, files, totalBytes, importedAt }) => ({
+        id,
+        files: files.map(({ name, size }) => ({ name, size })),
+        totalBytes,
+        importedAt,
+      }))
       list.sort((a, b) => b.importedAt - a.importedAt)
+      return list
+    }
+
+    keysReq.onsuccess = () => {
+      keys = keysReq.result as IDBValidKey[]
+      list = processRecords() ?? list
+    }
+    valsReq.onsuccess = () => {
+      values = valsReq.result as StoredModel[]
+      list = processRecords() ?? list
+    }
+    transaction.oncomplete = () => {
       resolve(list)
       db.close()
     }

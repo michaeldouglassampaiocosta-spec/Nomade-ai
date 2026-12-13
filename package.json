@@ -5,13 +5,16 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "predev": "node scripts/copy-runtime-assets.mjs",
+    "predev": "node scripts/copy-runtime-assets.mjs && node scripts/generate-nomade-source.mjs",
     "dev": "vite --host 0.0.0.0",
-    "prebuild": "node scripts/copy-runtime-assets.mjs",
+    "prebuild": "node scripts/copy-runtime-assets.mjs && node scripts/generate-nomade-source.mjs",
     "build": "tsc -b && vite build && node scripts/inject-precache.mjs",
+    "build:android": "npm run prebuild && tsc -b && vite build --base ./ && node scripts/inject-precache.mjs",
+    "test": "node scripts/test-core.mjs",
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
+    "@mediapipe/face_detection": "^0.4.1646425229",
     "@tesseract.js-data/por": "^1.0.0",
     "@vitejs/plugin-react": "^4.3.4",
     "@wllama/wllama": "^4.0.0",

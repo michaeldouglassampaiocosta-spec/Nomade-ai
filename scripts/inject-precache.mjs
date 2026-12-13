@@ -8,6 +8,7 @@ const precacheFiles = [
   'index.html',
   'manifest.webmanifest',
   'nomade.svg',
+  'nomade-source.json',
   'wllama.wasm',
   'pdf.worker.min.mjs',
 ]
@@ -20,6 +21,7 @@ const collectAssets = (directory, prefix = '') => {
   }
 }
 collectAssets(join(outputDirectory, 'assets'), 'assets')
+collectAssets(join(outputDirectory, 'face-detection'), 'face-detection')
 
 const contentHash = createHash('sha256')
 for (const file of precacheFiles) {
