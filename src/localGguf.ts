@@ -41,7 +41,7 @@ export class LocalGgufEngine {
     }
   }
 
-  async *chat(messages: LocalChatMessage[]): AsyncGenerator<string> {
+  async *chat(messages: LocalChatMessage[], maxTokens = 512): AsyncGenerator<string> {
     const stream = await this.runtime.createChatCompletion({
       messages: messages.map((message): ChatCompletionMessage =>
         message.role === 'user'
@@ -51,7 +51,7 @@ export class LocalGgufEngine {
             : { role: 'system', content: message.content },
       ),
       stream: true,
-      max_tokens: 512,
+      max_tokens: maxTokens,
       temperature: 0.7,
     })
     for await (const chunk of stream) {

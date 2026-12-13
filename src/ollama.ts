@@ -14,11 +14,17 @@ export async function* streamOllama(
   url: string,
   model: string,
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  maxTokens?: number,
 ): AsyncGenerator<string> {
   const response = await fetch(`${url.replace(/\/$/, '')}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, messages, stream: true }),
+    body: JSON.stringify({
+      model,
+      messages,
+      stream: true,
+      ...(maxTokens === undefined ? {} : { options: { num_predict: maxTokens } }),
+    }),
   })
   if (!response.ok) throw new Error(`Ollama respondeu com status ${response.status}.`)
   if (!response.body) throw new Error('O motor não iniciou o fluxo de resposta.')

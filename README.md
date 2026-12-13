@@ -50,6 +50,12 @@ Em **Memória → Biblioteca de conhecimento**, importe texto e código (`.txt`,
 
 O armazenamento persiste no perfil do navegador enquanto os dados do site não forem apagados. Desinstalar o PWA ou limpar os dados pode remover a biblioteca. Para restaurá-la, crie um **backup criptografado** na Sala de Pensamento e guarde o arquivo fora do app; use a mesma senha ao restaurar. O backup inclui grafo, conversas e textos indexados, mas não inclui GGUFs, chaves ou configuração de API. Não há login/sincronização por e-mail: isso exige um serviço de backend próprio.
 
+## Propor e aprovar edições de código
+
+Em **Editar código**, escolha explicitamente uma pasta de projeto (requer navegador Chromium compatível com File System Access API), selecione um arquivo de código e descreva a alteração. O Vigia usa o motor selecionado para gerar uma proposta de substituição daquele único arquivo. Leia a proposta antes de aprovar: ao confirmar, o app grava uma cópia do original em `.nomade-backups/` dentro da pasta escolhida e só então salva a nova versão. Se o original mudou desde a proposta, a gravação é cancelada para evitar sobrescrever alterações.
+
+O NÔMADE não executa o código editado, não cria commits nem publica no GitHub; revise e teste as mudanças por conta própria e faça o commit/push separadamente. Arquivos ocultos, `.git`, `node_modules`, `dist`, `build`, `vendor` e `coverage` não são percorridos; a ferramenta lista arquivos de texto suportados de até 64 KB e altera um arquivo por proposta. Se o Vigia selecionar uma API, o app pede confirmação antes de enviar o código ao endpoint, que pode ser remoto. Com GGUF local, o conteúdo permanece no aparelho; para arquivos grandes, limites de contexto do modelo podem exigir uma API ou uma edição menor.
+
 ## Conectar o Ollama
 
 Instale e inicie o Ollama, baixe um modelo e permita a origem onde o app está aberto:

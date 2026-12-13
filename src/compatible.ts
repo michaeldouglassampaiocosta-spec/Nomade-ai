@@ -22,13 +22,19 @@ export async function* streamCompatible(
   model: string,
   apiKey: string,
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  maxTokens?: number,
 ): AsyncGenerator<string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`
   const response = await fetch(`${url.replace(/\/$/, '')}/v1/chat/completions`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ model, messages, stream: true }),
+    body: JSON.stringify({
+      model,
+      messages,
+      stream: true,
+      ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
+    }),
   })
   if (!response.ok) throw new Error(`O servidor respondeu com status ${response.status}.`)
   if (!response.body) throw new Error('O motor não iniciou o fluxo de resposta.')
