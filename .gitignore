@@ -1,6 +1,9 @@
 node_modules/
 dist/
 *.tsbuildinfo
+public/wllama.wasm
+public/pdf.worker.min.mjs
+public/tesseract/
 .DS_Store
 .env
 .env.*

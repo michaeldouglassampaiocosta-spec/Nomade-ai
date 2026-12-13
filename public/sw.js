@@ -4,6 +4,7 @@ const APP_SHELL = [
   BASE_URL.href,
   new URL('manifest.webmanifest', BASE_URL).href,
   new URL('nomade.svg', BASE_URL).href,
+  new URL('wllama.wasm', BASE_URL).href,
 ]
 
 self.addEventListener('install', (event) => {

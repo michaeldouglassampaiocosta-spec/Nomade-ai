@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Activity, ArrowDown, ArrowLeftRight, ArrowUpRight, Brain, Check, ChevronDown, CircleHelp,
   Command, Cpu, Database, Globe2, Layers3, LoaderCircle, LockKeyhole, MessageSquare, Minus,
@@ -7,11 +7,19 @@ import {
 import { listOllamaModels, streamOllama } from './ollama'
 import { listCompatibleModels, streamCompatible } from './compatible'
 import { loadGraph, saveGraph } from './storage'
+import { deleteLocalGguf, formatBytes, loadLocalGgufFiles, loadLocalGgufInfo, saveLocalGguf, sortAndValidateGgufFiles } from './localGgufStorage'
+import { buildDocumentContext, deleteLocalDocument, findRelevantDocuments, listLocalDocuments, readLocalDocument, replaceLocalDocuments, saveLocalDocument } from './documentMemory'
+import { decryptBackup, encryptBackup } from './backup'
+import type { LocalGgufEngine } from './localGguf'
+import type { LocalDocument } from './documentMemory'
+import { routeTask } from './taskRouter'
+import type { RouteDecision, RouterCandidate } from './taskRouter'
 import type { ChatMessage, MemoryGraph, MemoryNode, NodeKind } from './types'
+import type { LocalGgufInfo } from './localGgufStorage'
 
 const GraphCanvas = lazy(() => import('./GraphCanvas'))
 type View = 'chat' | 'memory' | 'engines'
-type EngineKind = 'ollama' | 'compatible'
+type EngineKind = 'ollama' | 'compatible' | 'gguf'
 type InstallPrompt = Event & {
   prompt: () => Promise<void>
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
@@ -21,7 +29,7 @@ const newId = () => crypto.randomUUID()
 const localMessage = (): ChatMessage => ({
   id: newId(),
   role: 'assistant',
-  content: 'Olá. Sou o NÔMADE, sua inteligência local. Posso organizar ideias e aprender com o que importa para você. Para conversar com um modelo real, conecte um motor Ollama em Motores.',
+  content: 'Olá. Sou o NÔMADE, sua inteligência local. Posso organizar ideias e aprender com o que importa para você. Importe um arquivo GGUF do aparelho ou conecte um servidor local na aba Motores.',
   timestamp: Date.now(),
 })
 
@@ -45,6 +53,11 @@ export default function App() {
   const [graph, setGraph] = useState<MemoryGraph>({ nodes: [], edges: [] })
   const [messages, setMessages] = useState<ChatMessage[]>(readMessages)
   const [input, setInput] = useState('')
+  const [documents, setDocuments] = useState<LocalDocument[]>([])
+  const [documentSearch, setDocumentSearch] = useState('')
+  const [isImportingDocuments, setIsImportingDocuments] = useState(false)
+  const [backupPassword, setBackupPassword] = useState('')
+  const [isBackupBusy, setIsBackupBusy] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [connectionSource, setConnectionSource] = useState<string | null>(null)
   const [ollamaUrl, setOllamaUrl] = useState(() => localStorage.getItem('nomade-ollama-url') ?? 'http://localhost:11434')
@@ -53,8 +66,15 @@ export default function App() {
   const [compatibleModel, setCompatibleModel] = useState(() => localStorage.getItem('nomade-compatible-model') ?? '')
   const [compatibleModels, setCompatibleModels] = useState<Array<{ id: string }>>([])
   const [apiKey, setApiKey] = useState(() => localStorage.getItem('nomade-api-key') ?? '')
+  const [apisEnabled, setApisEnabled] = useState(() => localStorage.getItem('nomade-apis-enabled') !== 'false')
+  const [lastRoute, setLastRoute] = useState<RouteDecision | null>(null)
   const [models, setModels] = useState<Array<{ name: string; size: number }>>([])
   const [model, setModel] = useState(() => localStorage.getItem('nomade-model') ?? '')
+  const [localGgufInfo, setLocalGgufInfo] = useState<LocalGgufInfo | null>(null)
+  const [localGgufLoaded, setLocalGgufLoaded] = useState(false)
+  const [localGgufLoading, setLocalGgufLoading] = useState(false)
+  const [localGgufStatus, setLocalGgufStatus] = useState('')
+  const [localGgufUsesGpu, setLocalGgufUsesGpu] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [isDiscovering, setIsDiscovering] = useState(false)
   const [isOnline, setIsOnline] = useState(navigator.onLine)
@@ -62,10 +82,32 @@ export default function App() {
   const [error, setError] = useState('')
   const [storageReady, setStorageReady] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const localFileInputRef = useRef<HTMLInputElement>(null)
+  const documentInputRef = useRef<HTMLInputElement>(null)
+  const backupInputRef = useRef<HTMLInputElement>(null)
+  const localEngineRef = useRef<LocalGgufEngine | null>(null)
   const selectedNode = graph.nodes.find((node) => node.id === selectedId) ?? null
-  const engineConnected = engineKind === 'ollama'
-    ? models.length > 0 && models.some((item) => item.name === model)
-    : compatibleModels.length > 0 && compatibleModels.some((item) => item.id === compatibleModel)
+  const engineConnected = engineKind === 'gguf'
+    ? localGgufLoaded
+    : engineKind === 'ollama'
+      ? models.length > 0 && models.some((item) => item.name === model)
+      : compatibleModels.length > 0 && compatibleModels.some((item) => item.id === compatibleModel)
+  const routerCandidates: RouterCandidate[] = [
+    ...models.map((item) => ({ source: 'ollama' as const, model: item.name })),
+    ...compatibleModels.map((item) => ({ source: 'compatible' as const, model: item.id })),
+    ...(localGgufLoaded && localGgufInfo
+      ? [{ source: 'gguf' as const, model: localGgufInfo.files[0]?.name ?? 'GGUF local' }]
+      : []),
+  ]
+  const lastUserPrompt = messages.slice().reverse().find((message) => message.role === 'user')?.content ?? ''
+  const routePrompt = input.trim() || lastUserPrompt
+  const routePreview = routeTask(routePrompt, routerCandidates, apisEnabled)
+  const displayedRoute = input.trim() ? routePreview : lastRoute ?? routePreview
+  const contextPreview = useMemo(() => findRelevantDocuments(documents, routePrompt), [documents, routePrompt])
+  const visibleDocuments = useMemo(() => {
+    const query = documentSearch.trim().toLocaleLowerCase()
+    return documents.filter((item) => `${item.name} ${item.content}`.toLocaleLowerCase().includes(query))
+  }, [documentSearch, documents])
 
   useEffect(() => {
     let active = true
@@ -78,6 +120,32 @@ export default function App() {
       setError(cause instanceof Error ? cause.message : 'Não foi possível carregar a memória local.')
     })
     return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    loadLocalGgufInfo().then((info) => {
+      if (active) setLocalGgufInfo(info)
+    }).catch((cause: unknown) => {
+      if (active) setError(cause instanceof Error ? cause.message : 'Não foi possível consultar os modelos GGUF locais.')
+    })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    listLocalDocuments().then((loaded) => {
+      if (active) setDocuments(loaded)
+    }).catch((cause: unknown) => {
+      if (active) setError(cause instanceof Error ? cause.message : 'Não foi possível carregar a biblioteca local.')
+    })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => () => {
+    localEngineRef.current?.close().catch((cause: unknown) => {
+      console.error('Não foi possível liberar o motor GGUF:', cause)
+    })
   }, [])
 
   useEffect(() => {
@@ -125,6 +193,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('nomade-engine-kind', engineKind)
   }, [engineKind])
+
+  useEffect(() => {
+    localStorage.setItem('nomade-apis-enabled', String(apisEnabled))
+  }, [apisEnabled])
 
   useEffect(() => {
     localStorage.setItem('nomade-compatible-url', compatibleUrl)
@@ -178,6 +250,74 @@ export default function App() {
     }
   }, [apiKey, compatibleModel, compatibleUrl])
 
+  const activateLocalGguf = async (files: File[], persist: boolean) => {
+    setLocalGgufLoading(true)
+    setError('')
+    let nextEngine: LocalGgufEngine | null = null
+    try {
+      setLocalGgufStatus('Validando o arquivo GGUF…')
+      const sortedFiles = sortAndValidateGgufFiles(files)
+      let info = localGgufInfo
+      if (persist) {
+        info = await saveLocalGguf(sortedFiles)
+        setLocalGgufInfo(info)
+      }
+
+      setLocalGgufStatus('Preparando o motor neste aparelho…')
+      if (localEngineRef.current) await localEngineRef.current.close()
+      localEngineRef.current = null
+      setLocalGgufLoaded(false)
+      const { LocalGgufEngine: Engine } = await import('./localGguf')
+      nextEngine = new Engine()
+      localEngineRef.current = nextEngine
+      setLocalGgufStatus(`Carregando ${info?.files[0]?.name ?? sortedFiles[0].name}…`)
+      await nextEngine.load(sortedFiles)
+      setLocalGgufUsesGpu(nextEngine.supportsWebGPU())
+      setLocalGgufLoaded(true)
+      setLocalGgufStatus('Modelo carregado e pronto para uso offline.')
+      setEngineKind('gguf')
+    } catch (cause) {
+      if (nextEngine) {
+        await nextEngine.close().catch((closeError: unknown) => {
+          console.error('Não foi possível liberar o motor GGUF após falha:', closeError)
+        })
+      }
+      if (localEngineRef.current === nextEngine) localEngineRef.current = null
+      setLocalGgufLoaded(false)
+      setLocalGgufStatus('Falha ao carregar o modelo.')
+      setError(cause instanceof Error ? cause.message : 'Não foi possível abrir o arquivo GGUF neste navegador.')
+    } finally {
+      setLocalGgufLoading(false)
+    }
+  }
+
+  const importLocalGguf = async (files: File[]) => activateLocalGguf(files, true)
+
+  const loadSavedGguf = async () => {
+    try {
+      const files = await loadLocalGgufFiles()
+      await activateLocalGguf(files, false)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível reabrir o modelo GGUF salvo.')
+    }
+  }
+
+  const removeLocalGguf = async () => {
+    setError('')
+    try {
+      if (localEngineRef.current) await localEngineRef.current.close()
+      localEngineRef.current = null
+      await deleteLocalGguf()
+      setLocalGgufInfo(null)
+      setLocalGgufLoaded(false)
+      setLocalGgufStatus('')
+      setLocalGgufUsesGpu(false)
+      if (engineKind === 'gguf') setEngineKind('ollama')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível remover o GGUF deste aparelho.')
+    }
+  }
+
   const addMemory = useCallback((label: string, kind: NodeKind, connectTo?: string) => {
     const cleaned = label.trim().replace(/\s+/g, ' ')
     if (!cleaned) return
@@ -201,10 +341,95 @@ export default function App() {
     return node
   }, [])
 
+  const importDocuments = async (files: File[]) => {
+    if (files.length === 0) return
+    setIsImportingDocuments(true)
+    setError('')
+    const failures: string[] = []
+    for (const file of files) {
+      try {
+        const document = await readLocalDocument(file)
+        await saveLocalDocument(document)
+        addMemory(file.name, 'memória')
+      } catch (cause) {
+        failures.push(`${file.name}: ${cause instanceof Error ? cause.message : 'falha ao ler o arquivo'}`)
+      }
+    }
+    try {
+      setDocuments(await listLocalDocuments())
+    } catch (cause) {
+      failures.push(cause instanceof Error ? cause.message : 'Não foi possível atualizar a biblioteca.')
+    }
+    if (failures.length > 0) setError(failures.join(' · '))
+    setIsImportingDocuments(false)
+  }
+
+  const removeDocument = async (id: string) => {
+    setError('')
+    try {
+      await deleteLocalDocument(id)
+      setDocuments(await listLocalDocuments())
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível remover o documento.')
+    }
+  }
+
+  const exportBackup = async () => {
+    if (backupPassword.length < 12) {
+      setError('Use uma senha de pelo menos 12 caracteres para proteger o backup.')
+      return
+    }
+    setIsBackupBusy(true)
+    setError('')
+    try {
+      const backup = await encryptBackup({ graph, messages, documents }, backupPassword)
+      const url = URL.createObjectURL(backup)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `nomade-backup-${new Date().toISOString().slice(0, 10)}.nomade`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível criar o backup criptografado.')
+    } finally {
+      setIsBackupBusy(false)
+    }
+  }
+
+  const importBackup = async (file: File) => {
+    if (!backupPassword) {
+      setError('Informe a senha usada para criptografar o backup.')
+      return
+    }
+    setIsBackupBusy(true)
+    setError('')
+    try {
+      const payload = await decryptBackup(file, backupPassword)
+      await saveGraph(payload.graph)
+      await replaceLocalDocuments(payload.documents)
+      localStorage.setItem('nomade-chat', JSON.stringify(payload.messages))
+      setGraph(payload.graph)
+      setDocuments(payload.documents)
+      setMessages(payload.messages)
+      setSelectedId(null)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível restaurar o backup.')
+    } finally {
+      setIsBackupBusy(false)
+    }
+  }
+
   const sendMessage = async (event: FormEvent) => {
     event.preventDefault()
     const text = input.trim()
     if (!text || isLoading) return
+    const decision = routeTask(text, routerCandidates, apisEnabled)
+    if (!decision.candidate) {
+      setError(`${decision.reason} Ative uma API ou carregue um GGUF em Motores.`)
+      return
+    }
+    const relevantDocuments = findRelevantDocuments(documents, text)
+    setLastRoute(decision)
     setInput('')
     setError('')
     const userMessage: ChatMessage = { id: newId(), role: 'user', content: text, timestamp: Date.now() }
@@ -215,28 +440,30 @@ export default function App() {
     setIsLoading(true)
 
     try {
-      if (engineConnected) {
-        let response = ''
-        const chatHistory = history.map(({ role, content }) => ({ role, content }))
-        const stream = engineKind === 'ollama'
-          ? streamOllama(ollamaUrl, model, chatHistory)
-          : streamCompatible(compatibleUrl, compatibleModel, apiKey, chatHistory)
-        for await (const chunk of stream) {
-          response += chunk
-          const currentResponse = response
-          setMessages((current) => current.map((message) =>
-            message.id === assistantMessage.id ? { ...message, content: currentResponse } : message,
-          ))
-        }
-        addMemory(response.slice(0, 48), 'raciocínio')
-      } else {
-        const response = 'Entendi. Registrei essa ideia na sua memória local — ela fica neste dispositivo e pode ser explorada na Sala de Pensamento. Para uma resposta gerada por IA, conecte um modelo Ollama na aba Motores.'
-        await new Promise((resolve) => window.setTimeout(resolve, 550))
+      let response = ''
+      const documentContext = buildDocumentContext(relevantDocuments)
+      const chatHistory = [
+        ...(documentContext ? [{ role: 'system' as const, content: documentContext }] : []),
+        ...history.map(({ role, content }) => ({ role, content })),
+      ]
+      const appendChunk = (chunk: string) => {
+        response += chunk
+        const currentResponse = response
         setMessages((current) => current.map((message) =>
-          message.id === assistantMessage.id ? { ...message, content: response } : message,
+          message.id === assistantMessage.id ? { ...message, content: currentResponse } : message,
         ))
-        addMemory('Memória local', 'memória')
       }
+      const candidate = decision.candidate
+      if (candidate.source === 'gguf') {
+        const localEngine = localEngineRef.current
+        if (!localEngine) throw new Error('O motor GGUF não está carregado neste aparelho.')
+        for await (const chunk of localEngine.chat(chatHistory)) appendChunk(chunk)
+      } else if (candidate.source === 'ollama') {
+        for await (const chunk of streamOllama(ollamaUrl, candidate.model, chatHistory)) appendChunk(chunk)
+      } else {
+        for await (const chunk of streamCompatible(compatibleUrl, candidate.model, apiKey, chatHistory)) appendChunk(chunk)
+      }
+      addMemory(response.slice(0, 48), 'raciocínio')
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : 'Falha ao conversar com o motor.'
       setError(reason)
@@ -301,7 +528,7 @@ export default function App() {
       <aside className="sidebar">
         <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setView('chat') }}>
           <span className="brand-mark">N<span>.</span></span>
-          <span className="brand-copy"><strong>NÔMADE</strong><small>INTELIGÊNCIA LOCAL</small></span>
+          <span className="brand-copy"><strong>NÔMADE</strong><small>IA PORTÁTIL</small></span>
         </a>
         <div className="sidebar-label">ESPAÇO PESSOAL</div>
         <nav className="main-nav" aria-label="Navegação principal">
@@ -329,7 +556,7 @@ export default function App() {
         </div>
 
         <div className="sidebar-bottom">
-          <div className="privacy-chip"><ShieldCheck size={14} /><span>Seus dados ficam aqui</span><span className="privacy-light" /></div>
+          <div className="privacy-chip"><ShieldCheck size={14} /><span>Memória fica no aparelho</span><span className="privacy-light" /></div>
           <button className="profile-button" onClick={() => setView('engines')}>
             <span className="avatar">N</span><span className="profile-copy"><strong>Seu espaço</strong><small>{getDeviceLabel()}</small></span><Settings2 size={16} className="profile-settings" />
           </button>
@@ -360,7 +587,7 @@ export default function App() {
         {view === 'chat' && (
           <section className="chat-view">
             <div className="conversation-head">
-              <div><div className="conversation-kicker"><span className="live-dot" /> SEU ESPAÇO PRIVADO</div><h1>Um lugar para pensar.</h1></div>
+              <div><div className="conversation-kicker"><span className="live-dot" /> CONVERSA SOB SEU CONTROLE</div><h1>Um lugar para pensar.</h1></div>
               <button className="conversation-menu" aria-label="Opções da conversa" onClick={() => setMessages([localMessage()])}><Layers3 size={16} /><span>Nova conversa</span><ChevronDown size={14} /></button>
             </div>
             <div className="chat-scroll">
@@ -369,7 +596,7 @@ export default function App() {
                   <div className="welcome-icon"><Sparkles size={20} /></div>
                   <div className="welcome-label">INTELIGÊNCIA QUE VAI COM VOCÊ</div>
                   <h2>As boas ideias merecem<br />um lugar só delas.</h2>
-                  <p>Converse, explore o que está na sua cabeça e deixe o NÔMADE conectar os pontos. Tudo fica neste dispositivo.</p>
+                  <p>Converse, explore ideias e deixe o NÔMADE conectar os pontos. Memórias ficam neste dispositivo; a conversa segue para o motor escolhido.</p>
                   <div className="suggestion-row">
                     <button onClick={() => setInput('Quero organizar minhas ideias')}><span>↗</span> Organizar minhas ideias</button>
                     <button onClick={() => { setView('memory') }}><Network size={13} /> Explorar minha memória</button>
@@ -398,12 +625,13 @@ export default function App() {
                   <div className="composer-tools">
                     <button type="button" className="composer-tool" onClick={() => setView('memory')}><Plus size={15} /><span>Adicionar contexto</span></button>
                     <span className="composer-separator" />
-                    <span className="model-indicator"><span className={`model-dot ${engineConnected ? 'on' : ''}`} />{engineConnected ? model : 'Modo local'}</span>
+                    <span className="model-indicator"><span className={`model-dot ${displayedRoute.candidate ? 'on' : ''}`} />{displayedRoute.candidate?.model ?? 'Nenhum motor pronto'}</span>
                   </div>
                   <div className="send-area"><span>↵ enviar</span><button type="submit" className="send-button" disabled={!input.trim() || isLoading} aria-label="Enviar mensagem">{isLoading ? <LoaderCircle size={16} className="spin" /> : <Send size={15} />}</button></div>
                 </div>
               </form>
-              <div className="composer-note"><LockKeyhole size={11} /> Suas conversas são privadas e ficam no seu dispositivo.</div>
+              <div className="route-preview" aria-live="polite"><Activity size={12} /><span>Vigia: {displayedRoute.task} → {displayedRoute.candidate ? `${displayedRoute.candidate.source === 'gguf' ? 'GGUF local' : displayedRoute.candidate.source === 'ollama' ? 'Ollama' : 'API compatível'} · ${displayedRoute.candidate.model}` : displayedRoute.reason}{contextPreview.length > 0 ? ` · ${contextPreview.length} arquivo(s) relevante(s)` : ''}</span></div>
+              <div className="composer-note"><LockKeyhole size={11} />{displayedRoute.candidate?.source === 'gguf' ? `Mensagem${contextPreview.length ? ` e trechos de ${contextPreview.length} arquivo(s)` : ''} processados neste aparelho.` : displayedRoute.candidate ? `Mensagem${contextPreview.length ? ` e trechos de ${contextPreview.length} arquivo(s)` : ''} enviados ao endereço API configurado, que pode ser local ou remoto.` : 'Ative uma API ou carregue um GGUF para conversar com um motor.'}</div>
             </div>
           </section>
         )}
@@ -414,6 +642,39 @@ export default function App() {
               <div><div className="eyebrow"><span className="live-dot" /> MEMÓRIA VIVA</div><h1>Sala de pensamento</h1><p>Suas ideias, conectadas. Puxe para girar, aproxime para explorar.</p></div>
               <div className="graph-stats"><span><strong>{graph.nodes.length}</strong> nós</span><i /><span><strong>{graph.edges.length}</strong> conexões</span></div>
             </div>
+            <section className="knowledge-card">
+              <div className="knowledge-heading"><div><h2>Biblioteca de conhecimento</h2><p>Arquivos indexados somente neste navegador. Python é lido como texto, nunca executado.</p></div>
+                <input ref={documentInputRef} className="file-input-hidden" type="file" multiple accept=".txt,.md,.csv,.json,.py,.js,.jsx,.ts,.tsx,.html,.css,.xml,.yaml,.yml,.toml,.ini,.log,.sql,.sh,.java,.c,.cpp,.h,.hpp,.go,.rs,.rb,.php,.ipynb,.pdf,image/png,image/jpeg,image/webp,image/bmp" aria-label="Escolher documentos locais" onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? [])
+                  event.currentTarget.value = ''
+                  void importDocuments(files)
+                }} />
+                <button className="discover-button" type="button" onClick={() => documentInputRef.current?.click()} disabled={isImportingDocuments}>{isImportingDocuments ? <><LoaderCircle size={15} className="spin" /> Lendo arquivos...</> : <><Plus size={15} /> Importar arquivos</>}</button>
+              </div>
+              <input className="knowledge-search" type="search" value={documentSearch} onChange={(event) => setDocumentSearch(event.target.value)} placeholder="Buscar nos arquivos salvos" aria-label="Buscar nos arquivos da biblioteca" />
+              <div className="knowledge-list">
+                {visibleDocuments.map((item) => (
+                  <article className="knowledge-row" key={item.id}>
+                    <div><strong>{item.name}</strong><span>{item.readAs} · {formatBytes(item.size)} · salvo neste aparelho</span><p>{item.content.slice(0, 180)}</p></div>
+                    <button className="model-remove-button" type="button" onClick={() => void removeDocument(item.id)} aria-label={`Remover ${item.name}`}><Trash2 size={14} /></button>
+                  </article>
+                ))}
+                {visibleDocuments.length === 0 && <div className="empty-memory">{documents.length ? 'Nenhum arquivo corresponde à busca.' : 'Importe textos, código Python, PDFs ou fotos para criar sua memória de arquivos.'}</div>}
+              </div>
+              <div className="backup-panel">
+                <div><strong>Backup criptografado</strong><p>Para restaurar após desinstalar, guarde o arquivo fora do app e use a mesma senha. Não há sincronização por conta; modelos GGUF não entram no backup.</p></div>
+                <input type="password" value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} placeholder="Senha do backup (12+ caracteres)" autoComplete="new-password" aria-label="Senha de criptografia do backup" />
+                <input ref={backupInputRef} className="file-input-hidden" type="file" accept=".nomade,application/json,application/vnd.nomade.backup+json" aria-label="Escolher backup NÔMADE" onChange={(event) => {
+                  const file = event.currentTarget.files?.[0]
+                  event.currentTarget.value = ''
+                  if (file) void importBackup(file)
+                }} />
+                <div className="backup-actions">
+                  <button type="button" className="discover-button" onClick={() => void exportBackup()} disabled={isBackupBusy}>{isBackupBusy ? <><LoaderCircle size={15} className="spin" /> Preparando...</> : 'Baixar backup'}</button>
+                  <button type="button" className="router-help" onClick={() => backupInputRef.current?.click()} disabled={isBackupBusy}>Restaurar arquivo</button>
+                </div>
+              </div>
+            </section>
             <div className="graph-card">
               <div className="graph-topline"><span><span className="graph-live-dot" /> MAPA DA SUA MEMÓRIA</span><span>ARMAZENADO NESTE DISPOSITIVO <LockKeyhole size={11} /></span></div>
               <Suspense fallback={<div className="graph-loading">Preparando visualização 3D...</div>}>
@@ -459,20 +720,61 @@ export default function App() {
         {view === 'engines' && (
           <section className="engines-view">
             <div className="view-heading">
-              <div><div className="eyebrow"><span className="live-dot" /> ROTEADOR DE MOTORES</div><h1>Seu raciocínio, suas regras.</h1><p>Conecte um modelo local. Suas conversas não passam por servidores na nuvem.</p></div>
-              <div className="privacy-badge"><LockKeyhole size={14} /> PRIVADO POR PADRÃO</div>
+              <div><div className="eyebrow"><span className="live-dot" /> ROTEADOR DE MOTORES</div><h1>Seu raciocínio, suas regras.</h1><p>Use GGUF no aparelho ou configure um endpoint; APIs podem ser locais ou remotas conforme a URL escolhida.</p></div>
+              <div className="privacy-badge"><ShieldCheck size={14} /> DESTINO SOB CONTROLE</div>
             </div>
             <div className="engine-layout">
               <div className="engine-main-card">
-                <div className="engine-card-heading"><div className="ollama-mark">{engineKind === 'ollama' ? '◉' : '≋'}</div><div><h2>{engineKind === 'ollama' ? 'Ollama' : 'llama.cpp / OpenAI compatível'}</h2><p>{engineKind === 'ollama' ? 'Modelos locais no seu computador ou rede' : 'Servidor local compatível com /v1/chat/completions'}</p></div><span className={`engine-status ${engineConnected ? 'active' : ''}`}><i />{engineConnected ? 'Conectado' : 'Desconectado'}</span></div>
+                <div className="engine-card-heading"><div className="ollama-mark">{engineKind === 'gguf' ? '◈' : engineKind === 'ollama' ? '◉' : '≋'}</div><div><h2>{engineKind === 'gguf' ? 'GGUF neste aparelho' : engineKind === 'ollama' ? 'Ollama' : 'llama.cpp / OpenAI compatível'}</h2><p>{engineKind === 'gguf' ? 'Inferência local no navegador, sem servidor' : engineKind === 'ollama' ? 'Modelos locais no seu computador ou rede' : 'Servidor local compatível com /v1/chat/completions'}</p></div><span className={`engine-status ${engineConnected ? 'active' : ''}`}><i />{engineConnected ? 'Pronto' : 'Desconectado'}</span></div>
                 <div className="engine-tabs" role="tablist" aria-label="Tipo de motor">
+                  <button type="button" role="tab" aria-selected={engineKind === 'gguf'} className={engineKind === 'gguf' ? 'active' : ''} onClick={() => setEngineKind('gguf')}>GGUF no aparelho</button>
                   <button type="button" role="tab" aria-selected={engineKind === 'ollama'} className={engineKind === 'ollama' ? 'active' : ''} onClick={() => setEngineKind('ollama')}>Ollama</button>
                   <button type="button" role="tab" aria-selected={engineKind === 'compatible'} className={engineKind === 'compatible' ? 'active' : ''} onClick={() => setEngineKind('compatible')}>llama.cpp / API compatível</button>
                 </div>
-                {engineKind === 'ollama' ? (
+                {engineKind === 'gguf' ? (
+                  <div className="engine-form local-model-form">
+                    <label>ARQUIVO GGUF DO SEU DISPOSITIVO</label>
+                    <input
+                      ref={localFileInputRef}
+                      className="file-input-hidden"
+                      type="file"
+                      accept=".gguf,application/octet-stream"
+                      multiple
+                      aria-label="Escolher arquivo ou partes GGUF"
+                      onChange={(event) => {
+                        const selectedFiles = Array.from(event.currentTarget.files ?? [])
+                        event.currentTarget.value = ''
+                        if (selectedFiles.length) void importLocalGguf(selectedFiles)
+                      }}
+                    />
+                    <button className="discover-button" type="button" onClick={() => localFileInputRef.current?.click()} disabled={localGgufLoading}>
+                      {localGgufLoading ? <><LoaderCircle size={15} className="spin" /> {localGgufStatus || 'Carregando modelo…'}</> : <><Cpu size={15} /> Escolher GGUF no celular ou computador</>}
+                    </button>
+                    <p className="field-note">O arquivo é lido e guardado somente neste aparelho. Nenhum modelo é enviado a um servidor. Para modelos divididos, selecione todas as partes GGUF de uma vez.</p>
+                    {localGgufInfo && (
+                      <div className="local-model-card">
+                        <div className={`local-model-indicator ${localGgufLoaded ? 'ready' : ''}`}><Database size={15} /></div>
+                        <div className="local-model-summary">
+                          <strong>{localGgufInfo.files[0]?.name}</strong>
+                          <span>{formatBytes(localGgufInfo.totalBytes)} · {localGgufInfo.files.length} {localGgufInfo.files.length === 1 ? 'arquivo' : 'partes'} · salvo neste aparelho</span>
+                          {localGgufLoaded && <span className="local-model-ready"><Check size={12} /> Carregado na memória {localGgufUsesGpu ? '· WebGPU' : '· CPU'}</span>}
+                        </div>
+                        {!localGgufLoaded && (
+                          <button className="model-load-button" type="button" onClick={loadSavedGguf} disabled={localGgufLoading}>
+                            {localGgufLoading ? <LoaderCircle size={14} className="spin" /> : 'Carregar'}
+                          </button>
+                        )}
+                        <button className="model-remove-button" type="button" onClick={removeLocalGguf} disabled={localGgufLoading} aria-label="Remover modelo GGUF salvo"><Trash2 size={14} /></button>
+                      </div>
+                    )}
+                    {localGgufStatus && <p className="local-model-status" role="status">{localGgufStatus}</p>}
+                    {!localGgufInfo && <div className="model-empty"><Cpu size={16} /><span>Nenhum GGUF importado.</span><span>Comece pelo arquivo que já está salvo no seu aparelho.</span></div>}
+                    <div className="model-capacity-note"><ShieldCheck size={14} /><span>Sem limite artificial de tamanho no app. O modelo precisa caber no armazenamento e na memória disponíveis e ser compatível com llama.cpp. No computador, modelos maiores podem funcionar com RAM suficiente; no celular, comece com quantizações menores.</span></div>
+                  </div>
+                ) : engineKind === 'ollama' ? (
                   <div className="engine-form">
                     <label htmlFor="ollama-url">ENDEREÇO DO MOTOR</label>
-                    <div className="url-input-wrap"><Globe2 size={15} /><input id="ollama-url" value={ollamaUrl} onChange={(event) => setOllamaUrl(event.target.value)} placeholder="http://localhost:11434" /><span className="url-secure"><LockKeyhole size={12} /> LOCAL</span></div>
+                    <div className="url-input-wrap"><Globe2 size={15} /><input id="ollama-url" value={ollamaUrl} onChange={(event) => setOllamaUrl(event.target.value)} placeholder="http://localhost:11434" /><span className="url-secure">ENDPOINT</span></div>
                     <p className="field-note">No celular, use o mesmo motor pelo endereço IP de rede. O Ollama precisa aceitar CORS e a conexão precisa ser HTTP ou HTTPS confiável.</p>
                     <button className="discover-button" onClick={discoverModels} disabled={isDiscovering || !ollamaUrl.trim()}>
                       {isDiscovering ? <><LoaderCircle size={15} className="spin" /> Procurando motores...</> : <><Radio size={15} /> Importar modelos instalados no Ollama</>}
@@ -485,7 +787,7 @@ export default function App() {
                 ) : (
                   <div className="engine-form">
                     <label htmlFor="compatible-url">ENDEREÇO DA API COMPATÍVEL</label>
-                    <div className="url-input-wrap"><Globe2 size={15} /><input id="compatible-url" value={compatibleUrl} onChange={(event) => setCompatibleUrl(event.target.value)} placeholder="http://localhost:8080" /><span className="url-secure"><LockKeyhole size={12} /> LOCAL</span></div>
+                    <div className="url-input-wrap"><Globe2 size={15} /><input id="compatible-url" value={compatibleUrl} onChange={(event) => setCompatibleUrl(event.target.value)} placeholder="http://localhost:8080" /><span className="url-secure">API</span></div>
                     <label htmlFor="api-key" className="secondary-label">CHAVE OPCIONAL</label>
                     <div className="url-input-wrap"><LockKeyhole size={15} /><input id="api-key" type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Deixe vazio se não houver autenticação" /></div>
                     <p className="field-note">Funciona com llama.cpp server e servidores que implementem <code>/v1/models</code> e <code>/v1/chat/completions</code>.</p>
@@ -498,19 +800,21 @@ export default function App() {
                     {compatibleModels.length === 0 && <div className="model-empty"><Cpu size={16} /><span>Nenhum servidor compatível conectado.</span><span>llama.cpp: <code>--host 0.0.0.0 --port 8080</code></span></div>}
                   </div>
                 )}
-                <div className="engine-card-footer"><div><Check size={14} /> O motor roda no seu dispositivo</div><div><Check size={14} /> Sem chaves de API ou assinatura</div></div>
+                <div className="engine-card-footer"><div><Check size={14} /> GGUF roda neste aparelho</div><div><Check size={14} /> APIs usam o endpoint configurado</div></div>
               </div>
               <aside className="router-card">
-                <div className="router-head"><Activity size={16} /><span>ROTEADOR</span><span className="router-auto">AUTO</span></div>
-                <p>O NÔMADE escolhe um motor disponível para esta conversa.</p>
-                <div className="route-visual"><span className="route-node"><Command size={17} /></span><i /><span className={`route-node ${engineConnected ? 'route-active' : ''}`}><Cpu size={17} /></span></div>
-                <div className="route-labels"><span>Seu pedido</span><span>{engineConnected ? (engineKind === 'ollama' ? model : compatibleModel) : 'Motor local'}</span></div>
+                <div className="router-head"><Activity size={16} /><span>ROTEADOR</span><span className="router-auto">VIGIA</span></div>
+                <p>Classifica a tarefa e escolhe primeiro uma API conectada. Desative-as para usar somente o GGUF local.</p>
+                <label className="router-toggle"><input type="checkbox" checked={apisEnabled} onChange={(event) => setApisEnabled(event.target.checked)} /><span>Priorizar APIs conectadas</span></label>
+                <div className="route-visual"><span className="route-node"><Command size={17} /></span><i /><span className={`route-node ${displayedRoute.candidate ? 'route-active' : ''}`}><Cpu size={17} /></span></div>
+                <div className="route-labels"><span>{displayedRoute.task}</span><span>{displayedRoute.candidate?.model ?? 'Sem motor pronto'}</span></div>
+                <p className="route-reason">{displayedRoute.reason}</p>
                 <div className="router-rule" />
-                <div className="router-privacy"><ShieldCheck size={15} /><span><strong>Seus dados não saem daqui.</strong>As mensagens vão direto do navegador ao seu motor.</span></div>
+                <div className="router-privacy"><ShieldCheck size={15} /><span><strong>Você controla o destino.</strong>GGUF roda no aparelho; APIs recebem mensagens no endereço que você configurou.</span></div>
                 <button className="router-help" onClick={() => setError('Dica: em computadores conecte localhost. Em celular e outra rede, informe o IP local do computador e configure as origens permitidas do Ollama.')}><CircleHelp size={14} /> Como funciona a conexão?</button>
               </aside>
             </div>
-            <div className="engine-roadmap"><div className="roadmap-icon"><Layers3 size={16} /></div><div><strong>Como testar no celular agora</strong><p>Instale Ollama ou llama.cpp no Termux/servidor local, abra o endereço da rede no navegador e clique em importar modelos.</p></div><span>TESTE REAL</span></div>
+            <div className="engine-roadmap"><div className="roadmap-icon"><Layers3 size={16} /></div><div><strong>O mesmo app no Android e no PC</strong><p>Instale como PWA pelo navegador. Escolha GGUFs locais no aparelho e use apenas os modelos que a memória disponível comportar.</p></div><span>SEM APK</span></div>
             <div className="engine-capabilities"><span><Database size={14} /> Memória local ativa</span><span><WifiOff size={14} /> Modo demonstração disponível offline</span><span><ShieldCheck size={14} /> Sem telemetria</span></div>
           </section>
         )}
