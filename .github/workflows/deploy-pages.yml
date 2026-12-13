@@ -18,10 +18,19 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Download repository source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir source
+          curl --fail --silent --show-error --location \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/zipball/main" \
+            --output source.zip
+          unzip -q source.zip -d source
+          source_dir="$(find source -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          cp -a "$source_dir"/. .
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
       - name: Set up Node.js
