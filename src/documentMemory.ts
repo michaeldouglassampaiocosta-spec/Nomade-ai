@@ -153,24 +153,45 @@ export function findRelevantDocuments(documents: LocalDocument[], query: string)
     .filter((term) => term.length > 2 && !ignoredTerms.has(term)))]
   if (terms.length === 0) return []
 
-  return documents
-    .map((item) => {
-      const name = normalizeText(item.name)
-      const text = normalizeText(item.content)
-      const score = terms.reduce((total, term) =>
-        total + (name.includes(term) ? 3 : 0) + (text.includes(term) ? 1 : 0), 0)
-      return { item, score }
-    })
+  const scored = documents.map((item) => {
+    const tokens = normalizeText(item.content).split(/[^\p{L}\p{N}_]+/u).filter(Boolean)
+    const counts = new Map<string, number>()
+    tokens.forEach((token) => counts.set(token, (counts.get(token) ?? 0) + 1))
+    return { item, tokens, counts, nameTerms: new Set(normalizeText(item.name).split(/[^\p{L}\p{N}_]+/u)) }
+  })
+  const averageLength = scored.reduce((sum, document) => sum + document.tokens.length, 0) / Math.max(scored.length, 1)
+  const k1 = 1.2
+  const b = 0.75
+
+  return scored.map((document) => {
+    const score = terms.reduce((total, term) => {
+      const frequency = document.counts.get(term) ?? 0
+      const documentFrequency = scored.filter((candidate) => candidate.counts.has(term)).length
+      const inverseFrequency = Math.log(1 + (scored.length - documentFrequency + 0.5) / (documentFrequency + 0.5))
+      const normalizedFrequency = frequency * (k1 + 1)
+        / (frequency + k1 * (1 - b + b * document.tokens.length / Math.max(averageLength, 1)))
+      return total + (document.nameTerms.has(term) ? 3 : 0) + inverseFrequency * normalizedFrequency
+    }, 0)
+    return { item: document.item, score }
+  })
     .filter(({ score }) => score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, 3)
     .map(({ item }) => item)
 }
 
-export function buildDocumentContext(documents: LocalDocument[]): string {
-  if (documents.length === 0) return ''
-  const sources = documents.map(({ name, content }) =>
-    `### ${name}\n${content.slice(0, 3500)}`,
-  ).join('\n\n')
-  return `Use os trechos de arquivos locais a seguir como contexto. Cite o nome do arquivo quando usar uma informação e avise se o trecho não for suficiente.\n\n${sources}`
+export function buildDocumentContext(documents: LocalDocument[], maxCharacters = 10500): string {
+  if (documents.length === 0 || maxCharacters <= 0) return ''
+  let remaining = maxCharacters
+  const sources: string[] = []
+  for (const { name, content } of documents) {
+    const heading = `### ${name}\n`
+    if (remaining <= heading.length) break
+    const excerpt = content.slice(0, remaining - heading.length)
+    sources.push(`${heading}${excerpt}`)
+    remaining -= heading.length + excerpt.length + 2
+    if (remaining <= 0) break
+  }
+  if (sources.length === 0) return ''
+  return `Use os trechos de arquivos locais a seguir como contexto. Cite o nome do arquivo quando usar uma informação e avise se o trecho não for suficiente.\n\n${sources.join('\n\n')}`
 }

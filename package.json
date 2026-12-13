@@ -8,7 +8,7 @@
     "predev": "node scripts/copy-runtime-assets.mjs",
     "dev": "vite --host 0.0.0.0",
     "prebuild": "node scripts/copy-runtime-assets.mjs",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/inject-precache.mjs",
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {

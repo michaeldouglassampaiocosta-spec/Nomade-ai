@@ -27,6 +27,9 @@ const specializationPatterns: Record<TaskKind, RegExp | null> = {
 }
 
 export function classifyTask(prompt: string): TaskKind {
+  if (/\b(?:script|roteiro)\s+(?:de|para)\s+(?:vendas?|marketing|atendimento|liga[cç][aã]o|publicidade|an[uú]ncio)\b/i.test(prompt)) {
+    return 'escrita'
+  }
   return taskPatterns.find(({ pattern }) => pattern.test(prompt))?.kind ?? 'conversa'
 }
 

@@ -21,17 +21,17 @@ export class LocalGgufEngine {
     )
   }
 
-  async load(files: Blob[]): Promise<void> {
+  async load(files: Blob[], contextSize = 2048): Promise<void> {
     const gpuSupported = this.runtime.isSupportWebGPU()
     try {
-      await this.runtime.loadModel(files, { n_ctx: 2048, n_gpu_layers: gpuSupported ? 99 : 0 })
+      await this.runtime.loadModel(files, { n_ctx: contextSize, n_gpu_layers: gpuSupported ? 99 : 0 })
       this.usingGpu = gpuSupported
     } catch (gpuError) {
       if (!gpuSupported) throw gpuError
       await this.runtime.exit()
       this.runtime = this.createRuntime()
       try {
-        await this.runtime.loadModel(files, { n_ctx: 2048, n_gpu_layers: 0 })
+        await this.runtime.loadModel(files, { n_ctx: contextSize, n_gpu_layers: 0 })
         this.usingGpu = false
       } catch (cpuError) {
         const gpuReason = gpuError instanceof Error ? gpuError.message : String(gpuError)

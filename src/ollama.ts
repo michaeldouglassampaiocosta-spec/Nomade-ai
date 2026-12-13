@@ -32,6 +32,19 @@ export async function* streamOllama(
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  const parseLine = (line: string): string => {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith(':')) return ''
+    let chunk: { message?: { content?: string }; error?: string }
+    try {
+      chunk = JSON.parse(trimmed) as typeof chunk
+    } catch {
+      console.warn('Ignorando uma linha JSON inválida do Ollama.')
+      return ''
+    }
+    if (chunk.error) throw new Error(chunk.error)
+    return chunk.message?.content ?? ''
+  }
   try {
     while (true) {
       const { done, value } = await reader.read()
@@ -39,18 +52,13 @@ export async function* streamOllama(
       const lines = buffer.split('\n')
       buffer = lines.pop() ?? ''
       for (const line of lines) {
-        if (!line.trim()) continue
-        const chunk = JSON.parse(line) as { message?: { content?: string }; error?: string }
-        if (chunk.error) throw new Error(chunk.error)
-        if (chunk.message?.content) yield chunk.message.content
+        const content = parseLine(line)
+        if (content) yield content
       }
       if (done) break
     }
-    if (buffer.trim()) {
-      const chunk = JSON.parse(buffer) as { message?: { content?: string }; error?: string }
-      if (chunk.error) throw new Error(chunk.error)
-      if (chunk.message?.content) yield chunk.message.content
-    }
+    const content = parseLine(buffer)
+    if (content) yield content
   } finally {
     reader.releaseLock()
   }

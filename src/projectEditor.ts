@@ -91,7 +91,7 @@ export async function saveApprovedProjectEdit(
   const backupDirectory = await root.getDirectoryHandle('.nomade-backups', { create: true })
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
   const backupName = `${timestamp}-${crypto.randomUUID()}.bak`
-  const backupHandle = await backupDirectory.getFileHandle(backupName, { create: false })
+  const backupHandle = await backupDirectory.getFileHandle(backupName, { create: true })
   const backupWritable = await backupHandle.createWritable()
   try {
     await backupWritable.write(original)
@@ -121,4 +121,9 @@ export async function saveApprovedProjectEdit(
 export function unwrapGeneratedFile(content: string): string {
   const fenced = content.match(/^```[^\n]*\n([\s\S]*?)\n```(?:\s*)$/)
   return fenced ? fenced[1] : content
+}
+
+export function isUnexpectedlyShortProposal(original: string, proposal: string, instruction: string): boolean {
+  const permitsReduction = /\b(remov|exclu|apag|reduz|simplific|encurt|reescrev|substitu|refator)\w*/i.test(instruction)
+  return !permitsReduction && original.trim().length > 800 && proposal.trim().length < original.trim().length * 0.45
 }

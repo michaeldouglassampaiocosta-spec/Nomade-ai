@@ -49,17 +49,42 @@ export async function* streamCompatible(
       const lines = buffer.split('\n')
       buffer = lines.pop() ?? ''
       for (const line of lines) {
-        const payload = line.replace(/^data:\s*/, '').trim()
+        if (line.startsWith(':') || !line.startsWith('data:')) continue
+        const payload = line.slice(5).trim()
         if (!payload || payload === '[DONE]') continue
-        const chunk = JSON.parse(payload) as {
+        let chunk: {
           choices?: Array<{ delta?: { content?: string } }>
           error?: { message?: string }
+        }
+        try {
+          chunk = JSON.parse(payload) as typeof chunk
+        } catch {
+          console.warn('Ignorando uma linha SSE inválida do servidor compatível.')
+          continue
         }
         if (chunk.error?.message) throw new Error(chunk.error.message)
         const content = chunk.choices?.[0]?.delta?.content
         if (content) yield content
       }
-      if (done) break
+      if (done) {
+        const finalLine = buffer.trim()
+        if (finalLine.startsWith('data:')) {
+          const payload = finalLine.slice(5).trim()
+          if (payload && payload !== '[DONE]') {
+            let chunk: { choices?: Array<{ delta?: { content?: string } }>; error?: { message?: string } }
+            try {
+              chunk = JSON.parse(payload) as typeof chunk
+            } catch {
+              console.warn('Ignorando a última linha SSE inválida do servidor compatível.')
+              break
+            }
+            if (chunk.error?.message) throw new Error(chunk.error.message)
+            const content = chunk.choices?.[0]?.delta?.content
+            if (content) yield content
+          }
+        }
+        break
+      }
     }
   } finally {
     reader.releaseLock()

@@ -6,11 +6,11 @@ import {
 } from 'lucide-react'
 import { listOllamaModels, streamOllama } from './ollama'
 import { listCompatibleModels, streamCompatible } from './compatible'
-import { loadGraph, saveGraph } from './storage'
+import { loadChat, loadGraph, saveChat, saveGraph } from './storage'
 import { deleteLocalGgufById, formatBytes, listLocalGgufModels, loadLocalGgufFilesById, saveLocalGguf, sortAndValidateGgufFiles } from './localGgufStorage'
 import { buildDocumentContext, deleteLocalDocument, findRelevantDocuments, listLocalDocuments, readLocalDocument, replaceLocalDocuments, saveLocalDocument } from './documentMemory'
 import { decryptBackup, encryptBackup } from './backup'
-import { chooseProjectDirectory, readProjectFile, saveApprovedProjectEdit, unwrapGeneratedFile } from './projectEditor'
+import { chooseProjectDirectory, isUnexpectedlyShortProposal, readProjectFile, saveApprovedProjectEdit, unwrapGeneratedFile } from './projectEditor'
 import type { ProjectDirectory } from './projectEditor'
 import type { LocalGgufEngine } from './localGguf'
 import type { LocalDocument } from './documentMemory'
@@ -35,15 +35,6 @@ const localMessage = (): ChatMessage => ({
   timestamp: Date.now(),
 })
 
-function readMessages(): ChatMessage[] {
-  try {
-    const saved = localStorage.getItem('nomade-chat')
-    return saved ? JSON.parse(saved) as ChatMessage[] : [localMessage()]
-  } catch {
-    return [localMessage()]
-  }
-}
-
 function getDeviceLabel() {
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
   if (!memory) return 'Dispositivo local'
@@ -53,7 +44,9 @@ function getDeviceLabel() {
 export default function App() {
   const [view, setView] = useState<View>('chat')
   const [graph, setGraph] = useState<MemoryGraph>({ nodes: [], edges: [] })
-  const [messages, setMessages] = useState<ChatMessage[]>(readMessages)
+  const [messages, setMessages] = useState<ChatMessage[]>(() => [localMessage()])
+  const [chatStorageReady, setChatStorageReady] = useState(false)
+  const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(() => new Set())
   const [input, setInput] = useState('')
   const [documents, setDocuments] = useState<LocalDocument[]>([])
   const [projectDirectory, setProjectDirectory] = useState<ProjectDirectory | null>(null)
@@ -76,13 +69,19 @@ export default function App() {
   const [compatibleUrl, setCompatibleUrl] = useState(() => localStorage.getItem('nomade-compatible-url') ?? 'http://localhost:8080')
   const [compatibleModel, setCompatibleModel] = useState(() => localStorage.getItem('nomade-compatible-model') ?? '')
   const [compatibleModels, setCompatibleModels] = useState<Array<{ id: string }>>([])
-  const [apiKey, setApiKey] = useState(() => localStorage.getItem('nomade-api-key') ?? '')
+  const [apiKey, setApiKey] = useState(() => sessionStorage.getItem('nomade-api-key-session') ?? localStorage.getItem('nomade-api-key') ?? '')
+  const [rememberApiKey, setRememberApiKey] = useState(false)
   const [apisEnabled, setApisEnabled] = useState(() => localStorage.getItem('nomade-apis-enabled') !== 'false')
   const [lastRoute, setLastRoute] = useState<RouteDecision | null>(null)
   const [models, setModels] = useState<Array<{ name: string; size: number }>>([])
   const [model, setModel] = useState(() => localStorage.getItem('nomade-model') ?? '')
   const [localGgufList, setLocalGgufList] = useState<LocalGgufInfo[]>([])
   const [loadedGgufId, setLoadedGgufId] = useState<string | null>(null)
+  const [localGgufContext, setLocalGgufContext] = useState(() => {
+    const stored = Number(localStorage.getItem('nomade-gguf-context'))
+    return [2048, 4096, 8192].includes(stored) ? stored : 2048
+  })
+  const [loadedGgufContext, setLoadedGgufContext] = useState<number | null>(null)
   const [localGgufLoading, setLocalGgufLoading] = useState(false)
   const [localGgufStatus, setLocalGgufStatus] = useState('')
   const [localGgufUsesGpu, setLocalGgufUsesGpu] = useState(false)
@@ -97,6 +96,9 @@ export default function App() {
   const documentInputRef = useRef<HTMLInputElement>(null)
   const backupInputRef = useRef<HTMLInputElement>(null)
   const localEngineRef = useRef<LocalGgufEngine | null>(null)
+  const chatSaveTimerRef = useRef<number | null>(null)
+  const chatSaveChainRef = useRef<Promise<void>>(Promise.resolve())
+  const lastChatSaveAtRef = useRef(0)
   const selectedNode = graph.nodes.find((node) => node.id === selectedId) ?? null
   const engineConnected = engineKind === 'gguf'
     ? loadedGgufId !== null
@@ -130,6 +132,18 @@ export default function App() {
     }).catch((cause: unknown) => {
       if (!active) return
       setError(cause instanceof Error ? cause.message : 'Não foi possível carregar a memória local.')
+    })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    loadChat().then((loaded) => {
+      if (!active) return
+      setMessages(loaded?.length ? loaded : [localMessage()])
+      setChatStorageReady(true)
+    }).catch((cause: unknown) => {
+      if (active) setError(cause instanceof Error ? cause.message : 'Não foi possível carregar o histórico local.')
     })
     return () => { active = false }
   }, [])
@@ -194,9 +208,38 @@ export default function App() {
   }, [graph, storageReady])
 
   useEffect(() => {
-    localStorage.setItem('nomade-chat', JSON.stringify(messages))
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages])
+
+  useEffect(() => {
+    if (!chatStorageReady) return
+    const persist = () => {
+      chatSaveTimerRef.current = null
+      lastChatSaveAtRef.current = Date.now()
+      chatSaveChainRef.current = chatSaveChainRef.current
+        .then(() => saveChat(messages))
+        .catch((cause: unknown) => {
+          setError(cause instanceof Error ? cause.message : 'Não foi possível salvar o histórico local.')
+        })
+    }
+
+    if (chatSaveTimerRef.current !== null) {
+      window.clearTimeout(chatSaveTimerRef.current)
+      chatSaveTimerRef.current = null
+    }
+    if (!isLoading) {
+      persist()
+    } else {
+      const delay = Math.max(0, 1000 - (Date.now() - lastChatSaveAtRef.current))
+      chatSaveTimerRef.current = window.setTimeout(persist, delay)
+    }
+    return () => {
+      if (chatSaveTimerRef.current !== null) {
+        window.clearTimeout(chatSaveTimerRef.current)
+        chatSaveTimerRef.current = null
+      }
+    }
+  }, [chatStorageReady, isLoading, messages])
 
   useEffect(() => {
     localStorage.setItem('nomade-ollama-url', ollamaUrl)
@@ -219,8 +262,15 @@ export default function App() {
   }, [compatibleModel])
 
   useEffect(() => {
-    if (apiKey) localStorage.setItem('nomade-api-key', apiKey)
-  }, [apiKey])
+    if (apiKey) sessionStorage.setItem('nomade-api-key-session', apiKey)
+    else sessionStorage.removeItem('nomade-api-key-session')
+    if (apiKey && rememberApiKey) localStorage.setItem('nomade-api-key', apiKey)
+    else localStorage.removeItem('nomade-api-key')
+  }, [apiKey, rememberApiKey])
+
+  useEffect(() => {
+    localStorage.setItem('nomade-gguf-context', String(localGgufContext))
+  }, [localGgufContext])
 
   useEffect(() => {
     if (model) localStorage.setItem('nomade-model', model)
@@ -278,9 +328,10 @@ export default function App() {
       localEngineRef.current = nextEngine
       const modelInfo = localGgufList.find((item) => item.id === modelId)
       setLocalGgufStatus(`Carregando ${modelInfo?.files[0]?.name ?? sortedFiles[0].name}…`)
-      await nextEngine.load(sortedFiles)
+      await nextEngine.load(sortedFiles, localGgufContext)
       setLocalGgufUsesGpu(nextEngine.supportsWebGPU())
       setLoadedGgufId(modelId)
+      setLoadedGgufContext(localGgufContext)
       setLocalGgufStatus('Modelo carregado e pronto para uso offline.')
       setEngineKind('gguf')
     } catch (cause) {
@@ -339,6 +390,7 @@ export default function App() {
         setLoadedGgufId(null)
         setLocalGgufStatus('')
         setLocalGgufUsesGpu(false)
+        setLoadedGgufContext(null)
         if (engineKind === 'gguf') setEngineKind('ollama')
       }
       await deleteLocalGgufById(modelId)
@@ -453,7 +505,10 @@ export default function App() {
       setError('O arquivo da proposta não está mais disponível na pasta selecionada.')
       return
     }
-    if (!window.confirm(`Aprovar a alteração de ${proposalFilePath}? Primeiro será criado um backup em .nomade-backups dentro da pasta do projeto; depois o arquivo será substituído.`)) return
+    const shortProposalWarning = isUnexpectedlyShortProposal(proposalOriginal, projectProposal, projectEditInstruction)
+      ? 'A proposta ficou muito menor que o arquivo original e pode ter sido truncada. Revise cuidadosamente todo o conteúdo. '
+      : ''
+    if (!window.confirm(`${shortProposalWarning}Aprovar a alteração de ${proposalFilePath}? Primeiro será criado um backup em .nomade-backups dentro da pasta do projeto; depois o arquivo será substituído.`)) return
 
     setIsSavingEdit(true)
     setError('')
@@ -493,6 +548,12 @@ export default function App() {
     })
     return node
   }, [])
+
+  const saveConversationMemory = (message: ChatMessage) => {
+    if (!message.content.trim() || savedMessageIds.has(message.id)) return
+    addMemory(message.content, message.role === 'user' ? 'interação' : 'raciocínio')
+    setSavedMessageIds((current) => new Set(current).add(message.id))
+  }
 
   const importDocuments = async (files: File[]) => {
     if (files.length === 0) return
@@ -560,7 +621,8 @@ export default function App() {
       const payload = await decryptBackup(file, backupPassword)
       await saveGraph(payload.graph)
       await replaceLocalDocuments(payload.documents)
-      localStorage.setItem('nomade-chat', JSON.stringify(payload.messages))
+      await saveChat(payload.messages)
+      localStorage.removeItem('nomade-chat')
       setGraph(payload.graph)
       setDocuments(payload.documents)
       setMessages(payload.messages)
@@ -575,7 +637,7 @@ export default function App() {
   const sendMessage = async (event: FormEvent) => {
     event.preventDefault()
     const text = input.trim()
-    if (!text || isLoading || isGeneratingEdit) return
+    if (!text || isLoading || isGeneratingEdit || !chatStorageReady) return
     const decision = routeTask(text, routerCandidates, apisEnabled)
     if (!decision.candidate) {
       setError(`${decision.reason} Ative uma API ou carregue um GGUF em Motores.`)
@@ -589,16 +651,38 @@ export default function App() {
     const assistantMessage: ChatMessage = { id: newId(), role: 'assistant', content: '', timestamp: Date.now() }
     const history = [...messages, userMessage]
     setMessages([...history, assistantMessage])
-    addMemory(text, 'interação')
     setIsLoading(true)
 
     try {
       let response = ''
-      const documentContext = buildDocumentContext(relevantDocuments)
-      const chatHistory = [
+      const localModelSelected = decision.candidate.source === 'gguf'
+      const documentBudget = localModelSelected ? Math.floor(localGgufContext * 3 * 0.25) : 10500
+      const documentContext = buildDocumentContext(relevantDocuments, documentBudget)
+      let chatHistory = [
         ...(documentContext ? [{ role: 'system' as const, content: documentContext }] : []),
         ...history.map(({ role, content }) => ({ role, content })),
       ]
+      if (localModelSelected) {
+        const promptLimit = Math.floor(localGgufContext * 3 * 0.7)
+        const conversationLimit = promptLimit - documentContext.length - 400
+        const latestUserMessage = history.at(-1)
+        if (latestUserMessage && latestUserMessage.content.length > conversationLimit) {
+          throw new Error(`Sua mensagem excede o contexto configurado de ${localGgufContext} tokens. Aumente o contexto ou envie uma mensagem menor.`)
+        }
+        let remaining = conversationLimit
+        const recent: typeof history = []
+        for (const message of [...history].reverse()) {
+          const cost = message.content.length + 12
+          if (cost > remaining && recent.length > 0) break
+          if (cost > remaining) break
+          recent.unshift(message)
+          remaining -= cost
+        }
+        chatHistory = [
+          ...(documentContext ? [{ role: 'system' as const, content: documentContext }] : []),
+          ...recent.map(({ role, content }) => ({ role, content })),
+        ]
+      }
       const appendChunk = (chunk: string) => {
         response += chunk
         const currentResponse = response
@@ -624,7 +708,6 @@ export default function App() {
       } else {
         for await (const chunk of streamCompatible(compatibleUrl, candidate.model, apiKey, chatHistory)) appendChunk(chunk)
       }
-      addMemory(response.slice(0, 48), 'raciocínio')
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : 'Falha ao conversar com o motor.'
       setError(reason)
@@ -752,7 +835,7 @@ export default function App() {
           <section className="chat-view">
             <div className="conversation-head">
               <div><div className="conversation-kicker"><span className="live-dot" /> CONVERSA SOB SEU CONTROLE</div><h1>Um lugar para pensar.</h1></div>
-              <button className="conversation-menu" aria-label="Opções da conversa" onClick={() => setMessages([localMessage()])}><Layers3 size={16} /><span>Nova conversa</span><ChevronDown size={14} /></button>
+              <button className="conversation-menu" aria-label="Opções da conversa" onClick={() => setMessages([localMessage()])} disabled={!chatStorageReady || isLoading}><Layers3 size={16} /><span>Nova conversa</span><ChevronDown size={14} /></button>
             </div>
             <div className="chat-scroll">
               {messages.length === 1 && messages[0].role === 'assistant' && (
@@ -774,6 +857,9 @@ export default function App() {
                     <div className="message-body">
                       <div className="message-meta">{message.role === 'user' ? 'Você' : 'NÔMADE'}<span>{new Date(message.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span></div>
                       <div className="message-content">{message.content || (isLoading && <span className="typing-indicator"><i /><i /><i /></span>)}</div>
+                      {message.content.trim() && <button className="save-memory-button" type="button" onClick={() => saveConversationMemory(message)} disabled={savedMessageIds.has(message.id) || isLoading && message.id === messages.at(-1)?.id}>
+                        <Plus size={12} />{savedMessageIds.has(message.id) ? 'Salvo na memória' : 'Salvar na memória'}
+                      </button>}
                     </div>
                   </article>
                 ))}
@@ -791,7 +877,7 @@ export default function App() {
                     <span className="composer-separator" />
                     <span className="model-indicator"><span className={`model-dot ${displayedRoute.candidate ? 'on' : ''}`} />{displayedRoute.candidate?.model ?? 'Nenhum motor pronto'}</span>
                   </div>
-                  <div className="send-area"><span>↵ enviar</span><button type="submit" className="send-button" disabled={!input.trim() || isLoading || isGeneratingEdit} aria-label="Enviar mensagem">{isLoading ? <LoaderCircle size={16} className="spin" /> : <Send size={15} />}</button></div>
+                  <div className="send-area"><span>{chatStorageReady ? '↵ enviar' : 'Carregando histórico…'}</span><button type="submit" className="send-button" disabled={!chatStorageReady || !input.trim() || isLoading || isGeneratingEdit} aria-label="Enviar mensagem">{isLoading ? <LoaderCircle size={16} className="spin" /> : <Send size={15} />}</button></div>
                 </div>
               </form>
               <div className="route-preview" aria-live="polite"><Activity size={12} /><span>Vigia: {displayedRoute.task} → {displayedRoute.candidate ? `${displayedRoute.candidate.source === 'gguf' ? 'GGUF local' : displayedRoute.candidate.source === 'ollama' ? 'Ollama' : 'API compatível'} · ${displayedRoute.candidate.model}` : displayedRoute.reason}{contextPreview.length > 0 ? ` · ${contextPreview.length} arquivo(s) relevante(s)` : ''}</span></div>
@@ -954,6 +1040,19 @@ export default function App() {
                 </div>
                 {engineKind === 'gguf' ? (
                   <div className="engine-form local-model-form">
+                    <label htmlFor="gguf-context-size">CONTEXTO DO MOTOR LOCAL</label>
+                    <div className="select-wrap">
+                      <select id="gguf-context-size" value={localGgufContext} onChange={(event) => setLocalGgufContext(Number(event.target.value))} disabled={localGgufLoading || isLoading || isGeneratingEdit}>
+                        {[2048, 4096, 8192].map((size) => <option value={size} key={size}>{size.toLocaleString('pt-BR')} tokens</option>)}
+                      </select>
+                      <ChevronDown size={15} />
+                    </div>
+                    <p className="field-note">Contextos maiores usam mais RAM. A mudança só vale após carregar o modelo novamente; os documentos e o histórico são limitados ao contexto selecionado.</p>
+                    {loadedGgufId && loadedGgufContext !== localGgufContext && (
+                      <button className="discover-button" type="button" onClick={() => void loadSavedGguf(loadedGgufId)} disabled={localGgufLoading || isLoading || isGeneratingEdit}>
+                        Recarregar modelo com {localGgufContext.toLocaleString('pt-BR')} tokens
+                      </button>
+                    )}
                     <label>ARQUIVO GGUF DO SEU DISPOSITIVO</label>
                     <input
                       ref={localFileInputRef}
@@ -1012,6 +1111,8 @@ export default function App() {
                     <div className="url-input-wrap"><Globe2 size={15} /><input id="compatible-url" value={compatibleUrl} onChange={(event) => setCompatibleUrl(event.target.value)} placeholder="http://localhost:8080" /><span className="url-secure">API</span></div>
                     <label htmlFor="api-key" className="secondary-label">CHAVE OPCIONAL</label>
                     <div className="url-input-wrap"><LockKeyhole size={15} /><input id="api-key" type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Deixe vazio se não houver autenticação" /></div>
+                    <label className="api-key-persistence"><input type="checkbox" checked={rememberApiKey} onChange={(event) => setRememberApiKey(event.target.checked)} /> Manter chave salva neste dispositivo</label>
+                    <p className="field-note">Por padrão, a chave fica apenas na sessão atual e é apagada ao fechar o navegador. Ao marcar esta opção, ela será guardada no armazenamento local do navegador.</p>
                     <p className="field-note">Funciona com llama.cpp server e servidores que implementem <code>/v1/models</code> e <code>/v1/chat/completions</code>.</p>
                     <button className="discover-button" onClick={discoverCompatibleModels} disabled={isDiscovering || !compatibleUrl.trim()}>
                       {isDiscovering ? <><LoaderCircle size={15} className="spin" /> Testando servidor...</> : <><Radio size={15} /> Importar modelos da API</>}
