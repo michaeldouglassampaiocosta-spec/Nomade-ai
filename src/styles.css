@@ -205,6 +205,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .engine-main-card,.router-card { border: 1px solid var(--border); border-radius: 7px; background: #0e1216; }
 .engine-main-card { overflow: hidden; }
 .engine-card-heading { display: flex; align-items: center; gap: 11px; padding: 17px 19px; border-bottom: 1px solid var(--border); }
+.engine-tabs { display: flex; gap: 6px; margin: 14px 19px 0; }
+.engine-tabs button { height: 30px; padding: 0 9px; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: #89958e; font-size: 9px; cursor: pointer; }
+.engine-tabs button.active { border-color: rgba(155,227,190,.22); background: rgba(155,227,190,.08); color: #b7d3c0; }
+.engine-form .secondary-label { margin-top: 12px; }
 .ollama-mark { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid rgba(231,198,140,.16); border-radius: 9px; background: rgba(231,198,140,.055); color: #e7c68c; font-size: 19px; }
 .engine-card-heading h2 { margin: 0; color: #dfe7e0; font: 600 13px Manrope,sans-serif; }
 .engine-card-heading p { margin: 4px 0 0; color: #78837c; font-size: 9px; }

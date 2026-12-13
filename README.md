@@ -42,6 +42,10 @@ OLLAMA_ORIGINS="http://localhost:5173" ollama serve
 
 No app, abra **Motores**, informe o endereço do Ollama e escolha **Procurar modelos disponíveis**. Em outro dispositivo, use o endereço de rede do computador e inclua a origem real do app em `OLLAMA_ORIGINS`. Reinicie o Ollama depois de alterar essa configuração. A configuração para expor um servidor na rede local deve ser feita conscientemente pelo usuário.
 
+## Conectar llama.cpp ou API compatível
+
+Na aba **Motores**, escolha **llama.cpp / API compatível** e informe a base da API, por exemplo `http://192.168.1.20:8080`. Depois clique em **Importar modelos da API**. O servidor precisa oferecer `GET /v1/models` e streaming em `POST /v1/chat/completions`.
+
 ## Privacidade e limites
 
 O NÔMADE não inclui modelos e não usa uma API de nuvem. Sem motor conectado, o chat só registra a interação e apresenta uma resposta demonstrativa — não é geração de texto por IA. Com Ollama, as mensagens são enviadas diretamente ao endereço de motor configurado; use apenas um servidor em que confia. O app não sincroniza nem envia conversas para um servidor NÔMADE.

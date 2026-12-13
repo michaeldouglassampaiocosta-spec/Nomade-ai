@@ -5,11 +5,13 @@ import {
   Network, Plus, Radio, Send, Settings2, ShieldCheck, Sparkles, Trash2, Wifi, WifiOff, X,
 } from 'lucide-react'
 import { listOllamaModels, streamOllama } from './ollama'
+import { listCompatibleModels, streamCompatible } from './compatible'
 import { loadGraph, saveGraph } from './storage'
 import type { ChatMessage, MemoryGraph, MemoryNode, NodeKind } from './types'
 
 const GraphCanvas = lazy(() => import('./GraphCanvas'))
 type View = 'chat' | 'memory' | 'engines'
+type EngineKind = 'ollama' | 'compatible'
 type InstallPrompt = Event & {
   prompt: () => Promise<void>
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
@@ -46,6 +48,11 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [connectionSource, setConnectionSource] = useState<string | null>(null)
   const [ollamaUrl, setOllamaUrl] = useState(() => localStorage.getItem('nomade-ollama-url') ?? 'http://localhost:11434')
+  const [engineKind, setEngineKind] = useState<EngineKind>(() => (localStorage.getItem('nomade-engine-kind') as EngineKind) ?? 'ollama')
+  const [compatibleUrl, setCompatibleUrl] = useState(() => localStorage.getItem('nomade-compatible-url') ?? 'http://localhost:8080')
+  const [compatibleModel, setCompatibleModel] = useState(() => localStorage.getItem('nomade-compatible-model') ?? '')
+  const [compatibleModels, setCompatibleModels] = useState<Array<{ id: string }>>([])
+  const [apiKey, setApiKey] = useState(() => localStorage.getItem('nomade-api-key') ?? '')
   const [models, setModels] = useState<Array<{ name: string; size: number }>>([])
   const [model, setModel] = useState(() => localStorage.getItem('nomade-model') ?? '')
   const [isLoading, setIsLoading] = useState(false)
@@ -56,7 +63,9 @@ export default function App() {
   const [storageReady, setStorageReady] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const selectedNode = graph.nodes.find((node) => node.id === selectedId) ?? null
-  const engineConnected = models.length > 0 && models.some((item) => item.name === model)
+  const engineConnected = engineKind === 'ollama'
+    ? models.length > 0 && models.some((item) => item.name === model)
+    : compatibleModels.length > 0 && compatibleModels.some((item) => item.id === compatibleModel)
 
   useEffect(() => {
     let active = true
@@ -114,6 +123,22 @@ export default function App() {
   }, [ollamaUrl])
 
   useEffect(() => {
+    localStorage.setItem('nomade-engine-kind', engineKind)
+  }, [engineKind])
+
+  useEffect(() => {
+    localStorage.setItem('nomade-compatible-url', compatibleUrl)
+  }, [compatibleUrl])
+
+  useEffect(() => {
+    localStorage.setItem('nomade-compatible-model', compatibleModel)
+  }, [compatibleModel])
+
+  useEffect(() => {
+    if (apiKey) localStorage.setItem('nomade-api-key', apiKey)
+  }, [apiKey])
+
+  useEffect(() => {
     if (model) localStorage.setItem('nomade-model', model)
   }, [model])
 
@@ -134,6 +159,24 @@ export default function App() {
       setIsDiscovering(false)
     }
   }, [model, ollamaUrl])
+
+  const discoverCompatibleModels = useCallback(async () => {
+    setIsDiscovering(true)
+    setError('')
+    try {
+      const found = await listCompatibleModels(compatibleUrl, apiKey)
+      setCompatibleModels(found)
+      if (found.length === 0) setError('O servidor respondeu, mas não informou modelos disponíveis.')
+      else if (!found.some((item) => item.id === compatibleModel)) setCompatibleModel(found[0].id)
+    } catch (cause) {
+      setCompatibleModels([])
+      setError(cause instanceof Error
+        ? `${cause.message} Confira a URL, CORS e a chave, se o servidor exigir.`
+        : 'Não foi possível conectar ao servidor compatível.')
+    } finally {
+      setIsDiscovering(false)
+    }
+  }, [apiKey, compatibleModel, compatibleUrl])
 
   const addMemory = useCallback((label: string, kind: NodeKind, connectTo?: string) => {
     const cleaned = label.trim().replace(/\s+/g, ' ')
@@ -174,7 +217,11 @@ export default function App() {
     try {
       if (engineConnected) {
         let response = ''
-        for await (const chunk of streamOllama(ollamaUrl, model, history.map(({ role, content }) => ({ role, content })))) {
+        const chatHistory = history.map(({ role, content }) => ({ role, content }))
+        const stream = engineKind === 'ollama'
+          ? streamOllama(ollamaUrl, model, chatHistory)
+          : streamCompatible(compatibleUrl, compatibleModel, apiKey, chatHistory)
+        for await (const chunk of stream) {
           response += chunk
           const currentResponse = response
           setMessages((current) => current.map((message) =>
@@ -417,32 +464,53 @@ export default function App() {
             </div>
             <div className="engine-layout">
               <div className="engine-main-card">
-                <div className="engine-card-heading"><div className="ollama-mark">◉</div><div><h2>Ollama</h2><p>Modelos locais no seu computador ou rede</p></div><span className={`engine-status ${engineConnected ? 'active' : ''}`}><i />{engineConnected ? 'Conectado' : 'Desconectado'}</span></div>
-                <div className="engine-form">
-                  <label htmlFor="ollama-url">ENDEREÇO DO MOTOR</label>
-                  <div className="url-input-wrap"><Globe2 size={15} /><input id="ollama-url" value={ollamaUrl} onChange={(event) => setOllamaUrl(event.target.value)} placeholder="http://localhost:11434" /><span className="url-secure"><LockKeyhole size={12} /> LOCAL</span></div>
-                  <p className="field-note">No celular, use o endereço de rede do computador. O Ollama precisa permitir o acesso do navegador.</p>
-                  <button className="discover-button" onClick={discoverModels} disabled={isDiscovering || !ollamaUrl.trim()}>
-                    {isDiscovering ? <><LoaderCircle size={15} className="spin" /> Procurando motores...</> : <><Radio size={15} /> Procurar modelos disponíveis</>}
-                  </button>
-                  {models.length > 0 && (
-                    <div className="model-picker"><label htmlFor="model-select">MODELO ATIVO</label><div className="select-wrap"><select id="model-select" value={model} onChange={(event) => setModel(event.target.value)}>{models.map((item) => <option value={item.name} key={item.name}>{item.name}</option>)}</select><ChevronDown size={15} /></div><p className="field-note">{models.length} {models.length === 1 ? 'modelo encontrado' : 'modelos encontrados'} · O roteador usa o modelo selecionado.</p></div>
-                  )}
-                  {models.length === 0 && <div className="model-empty"><Cpu size={16} /><span>Nenhum motor conectado ainda.</span><span>Instale um modelo com <code>ollama pull qwen2.5</code></span></div>}
+                <div className="engine-card-heading"><div className="ollama-mark">{engineKind === 'ollama' ? '◉' : '≋'}</div><div><h2>{engineKind === 'ollama' ? 'Ollama' : 'llama.cpp / OpenAI compatível'}</h2><p>{engineKind === 'ollama' ? 'Modelos locais no seu computador ou rede' : 'Servidor local compatível com /v1/chat/completions'}</p></div><span className={`engine-status ${engineConnected ? 'active' : ''}`}><i />{engineConnected ? 'Conectado' : 'Desconectado'}</span></div>
+                <div className="engine-tabs" role="tablist" aria-label="Tipo de motor">
+                  <button type="button" role="tab" aria-selected={engineKind === 'ollama'} className={engineKind === 'ollama' ? 'active' : ''} onClick={() => setEngineKind('ollama')}>Ollama</button>
+                  <button type="button" role="tab" aria-selected={engineKind === 'compatible'} className={engineKind === 'compatible' ? 'active' : ''} onClick={() => setEngineKind('compatible')}>llama.cpp / API compatível</button>
                 </div>
+                {engineKind === 'ollama' ? (
+                  <div className="engine-form">
+                    <label htmlFor="ollama-url">ENDEREÇO DO MOTOR</label>
+                    <div className="url-input-wrap"><Globe2 size={15} /><input id="ollama-url" value={ollamaUrl} onChange={(event) => setOllamaUrl(event.target.value)} placeholder="http://localhost:11434" /><span className="url-secure"><LockKeyhole size={12} /> LOCAL</span></div>
+                    <p className="field-note">No celular, use o mesmo motor pelo endereço IP de rede. O Ollama precisa aceitar CORS e a conexão precisa ser HTTP ou HTTPS confiável.</p>
+                    <button className="discover-button" onClick={discoverModels} disabled={isDiscovering || !ollamaUrl.trim()}>
+                      {isDiscovering ? <><LoaderCircle size={15} className="spin" /> Procurando motores...</> : <><Radio size={15} /> Importar modelos instalados no Ollama</>}
+                    </button>
+                    {models.length > 0 && (
+                      <div className="model-picker"><label htmlFor="model-select">MODELO ATIVO</label><div className="select-wrap"><select id="model-select" value={model} onChange={(event) => setModel(event.target.value)}>{models.map((item) => <option value={item.name} key={item.name}>{item.name}</option>)}</select><ChevronDown size={15} /></div><p className="field-note">{models.length} {models.length === 1 ? 'modelo encontrado' : 'modelos encontrados'} · O modelo instalado é importado automaticamente.</p></div>
+                    )}
+                    {models.length === 0 && <div className="model-empty"><Cpu size={16} /><span>Nenhum motor instalado detectado.</span><span>Termux: <code>ollama pull qwen2.5:1.5b</code></span></div>}
+                  </div>
+                ) : (
+                  <div className="engine-form">
+                    <label htmlFor="compatible-url">ENDEREÇO DA API COMPATÍVEL</label>
+                    <div className="url-input-wrap"><Globe2 size={15} /><input id="compatible-url" value={compatibleUrl} onChange={(event) => setCompatibleUrl(event.target.value)} placeholder="http://localhost:8080" /><span className="url-secure"><LockKeyhole size={12} /> LOCAL</span></div>
+                    <label htmlFor="api-key" className="secondary-label">CHAVE OPCIONAL</label>
+                    <div className="url-input-wrap"><LockKeyhole size={15} /><input id="api-key" type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Deixe vazio se não houver autenticação" /></div>
+                    <p className="field-note">Funciona com llama.cpp server e servidores que implementem <code>/v1/models</code> e <code>/v1/chat/completions</code>.</p>
+                    <button className="discover-button" onClick={discoverCompatibleModels} disabled={isDiscovering || !compatibleUrl.trim()}>
+                      {isDiscovering ? <><LoaderCircle size={15} className="spin" /> Testando servidor...</> : <><Radio size={15} /> Importar modelos da API</>}
+                    </button>
+                    {compatibleModels.length > 0 && (
+                      <div className="model-picker"><label htmlFor="compatible-model">MODELO ATIVO</label><div className="select-wrap"><select id="compatible-model" value={compatibleModel} onChange={(event) => setCompatibleModel(event.target.value)}>{compatibleModels.map((item) => <option value={item.id} key={item.id}>{item.id}</option>)}</select><ChevronDown size={15} /></div><p className="field-note">{compatibleModels.length} {compatibleModels.length === 1 ? 'modelo encontrado' : 'modelos encontrados'} · Configure o modelo carregado pelo servidor.</p></div>
+                    )}
+                    {compatibleModels.length === 0 && <div className="model-empty"><Cpu size={16} /><span>Nenhum servidor compatível conectado.</span><span>llama.cpp: <code>--host 0.0.0.0 --port 8080</code></span></div>}
+                  </div>
+                )}
                 <div className="engine-card-footer"><div><Check size={14} /> O motor roda no seu dispositivo</div><div><Check size={14} /> Sem chaves de API ou assinatura</div></div>
               </div>
               <aside className="router-card">
                 <div className="router-head"><Activity size={16} /><span>ROTEADOR</span><span className="router-auto">AUTO</span></div>
                 <p>O NÔMADE escolhe um motor disponível para esta conversa.</p>
                 <div className="route-visual"><span className="route-node"><Command size={17} /></span><i /><span className={`route-node ${engineConnected ? 'route-active' : ''}`}><Cpu size={17} /></span></div>
-                <div className="route-labels"><span>Seu pedido</span><span>{engineConnected ? model : 'Motor local'}</span></div>
+                <div className="route-labels"><span>Seu pedido</span><span>{engineConnected ? (engineKind === 'ollama' ? model : compatibleModel) : 'Motor local'}</span></div>
                 <div className="router-rule" />
                 <div className="router-privacy"><ShieldCheck size={15} /><span><strong>Seus dados não saem daqui.</strong>As mensagens vão direto do navegador ao seu motor.</span></div>
                 <button className="router-help" onClick={() => setError('Dica: em computadores conecte localhost. Em celular e outra rede, informe o IP local do computador e configure as origens permitidas do Ollama.')}><CircleHelp size={14} /> Como funciona a conexão?</button>
               </aside>
             </div>
-            <div className="engine-roadmap"><div className="roadmap-icon"><Layers3 size={16} /></div><div><strong>Mais motores, quando você quiser.</strong><p>Conectores para llama.cpp, servidores OpenAI-compatíveis e WebGPU estão no roadmap.</p></div><span>EM BREVE</span></div>
+            <div className="engine-roadmap"><div className="roadmap-icon"><Layers3 size={16} /></div><div><strong>Como testar no celular agora</strong><p>Instale Ollama ou llama.cpp no Termux/servidor local, abra o endereço da rede no navegador e clique em importar modelos.</p></div><span>TESTE REAL</span></div>
             <div className="engine-capabilities"><span><Database size={14} /> Memória local ativa</span><span><WifiOff size={14} /> Modo demonstração disponível offline</span><span><ShieldCheck size={14} /> Sem telemetria</span></div>
           </section>
         )}
