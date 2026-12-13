@@ -17,6 +17,12 @@ const textExtensions = new Set([
 ])
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp'])
 const ignoredTerms = new Set(['com', 'como', 'para', 'por', 'uma', 'uns', 'que', 'the', 'and', 'for', 'with'])
+interface DocumentIndex {
+  tokens: string[]
+  counts: Map<string, number>
+  nameTerms: Set<string>
+}
+const documentIndexes = new WeakMap<LocalDocument, DocumentIndex>()
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -154,19 +160,28 @@ export function findRelevantDocuments(documents: LocalDocument[], query: string)
   if (terms.length === 0) return []
 
   const scored = documents.map((item) => {
-    const tokens = normalizeText(item.content).split(/[^\p{L}\p{N}_]+/u).filter(Boolean)
-    const counts = new Map<string, number>()
-    tokens.forEach((token) => counts.set(token, (counts.get(token) ?? 0) + 1))
-    return { item, tokens, counts, nameTerms: new Set(normalizeText(item.name).split(/[^\p{L}\p{N}_]+/u)) }
+    let index = documentIndexes.get(item)
+    if (!index) {
+      const tokens = normalizeText(item.content).split(/[^\p{L}\p{N}_]+/u).filter(Boolean)
+      const counts = new Map<string, number>()
+      tokens.forEach((token) => counts.set(token, (counts.get(token) ?? 0) + 1))
+      index = { tokens, counts, nameTerms: new Set(normalizeText(item.name).split(/[^\p{L}\p{N}_]+/u)) }
+      documentIndexes.set(item, index)
+    }
+    return { item, ...index }
   })
   const averageLength = scored.reduce((sum, document) => sum + document.tokens.length, 0) / Math.max(scored.length, 1)
   const k1 = 1.2
   const b = 0.75
+  const documentFrequencies = new Map<string, number>()
+  for (const term of terms) {
+    documentFrequencies.set(term, scored.filter((candidate) => candidate.counts.has(term)).length)
+  }
 
   return scored.map((document) => {
     const score = terms.reduce((total, term) => {
       const frequency = document.counts.get(term) ?? 0
-      const documentFrequency = scored.filter((candidate) => candidate.counts.has(term)).length
+      const documentFrequency = documentFrequencies.get(term) ?? 0
       const inverseFrequency = Math.log(1 + (scored.length - documentFrequency + 0.5) / (documentFrequency + 0.5))
       const normalizedFrequency = frequency * (k1 + 1)
         / (frequency + k1 * (1 - b + b * document.tokens.length / Math.max(averageLength, 1)))

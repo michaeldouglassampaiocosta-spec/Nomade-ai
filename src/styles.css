@@ -106,6 +106,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .message-meta { display: flex; align-items: center; gap: 9px; margin: 1px 0 7px; color: #bac6be; font-size: 10px; font-weight: 600; }
 .message-meta span { color: #59635e; font-size: 9px; font-weight: 400; }
 .message-content { max-width: 620px; color: #b5beb8; font-size: 12px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.save-memory-button { display: flex; align-items: center; gap: 4px; margin-top: 7px; padding: 3px 0; border: 0; background: transparent; color: #728078; font-size: 9px; cursor: pointer; }
+.save-memory-button:hover:not(:disabled) { color: var(--green); }
+.save-memory-button:disabled { color: #a4c4ad; cursor: default; }
 .message.user { justify-content: flex-end; }
 .message.user .message-body { max-width: 80%; padding: 11px 13px; border: 1px solid rgba(155,227,190,.1); border-radius: 7px 2px 7px 7px; background: rgba(155,227,190,.045); }
 .message.user .message-meta { justify-content: flex-end; }
@@ -239,6 +242,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .engine-tabs button { height: 30px; padding: 0 9px; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: #89958e; font-size: 9px; cursor: pointer; }
 .engine-tabs button.active { border-color: rgba(155,227,190,.22); background: rgba(155,227,190,.08); color: #b7d3c0; }
 .engine-form .secondary-label { margin-top: 12px; }
+.api-key-persistence { display: flex !important; align-items: center; gap: 7px; margin-top: 10px !important; color: #a1ada4 !important; font: 9px 'DM Sans',sans-serif !important; letter-spacing: 0 !important; cursor: pointer; }
+.api-key-persistence input { accent-color: var(--green); }
 .local-model-form { padding-top: 18px; }
 .file-input-hidden { display: none; }
 .local-model-card { display: flex; align-items: center; gap: 10px; margin-top: 15px; padding: 11px; border: 1px solid rgba(155,227,190,.13); border-radius: 6px; background: rgba(155,227,190,.035); }

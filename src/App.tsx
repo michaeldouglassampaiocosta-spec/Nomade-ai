@@ -70,7 +70,7 @@ export default function App() {
   const [compatibleModel, setCompatibleModel] = useState(() => localStorage.getItem('nomade-compatible-model') ?? '')
   const [compatibleModels, setCompatibleModels] = useState<Array<{ id: string }>>([])
   const [apiKey, setApiKey] = useState(() => sessionStorage.getItem('nomade-api-key-session') ?? localStorage.getItem('nomade-api-key') ?? '')
-  const [rememberApiKey, setRememberApiKey] = useState(false)
+  const [rememberApiKey, setRememberApiKey] = useState(() => localStorage.getItem('nomade-api-key-remember') === 'true')
   const [apisEnabled, setApisEnabled] = useState(() => localStorage.getItem('nomade-apis-enabled') !== 'false')
   const [lastRoute, setLastRoute] = useState<RouteDecision | null>(null)
   const [models, setModels] = useState<Array<{ name: string; size: number }>>([])
@@ -266,6 +266,7 @@ export default function App() {
     else sessionStorage.removeItem('nomade-api-key-session')
     if (apiKey && rememberApiKey) localStorage.setItem('nomade-api-key', apiKey)
     else localStorage.removeItem('nomade-api-key')
+    localStorage.setItem('nomade-api-key-remember', String(rememberApiKey))
   }, [apiKey, rememberApiKey])
 
   useEffect(() => {
@@ -323,6 +324,7 @@ export default function App() {
       if (localEngineRef.current) await localEngineRef.current.close()
       localEngineRef.current = null
       setLoadedGgufId(null)
+      setLoadedGgufContext(null)
       const { LocalGgufEngine: Engine } = await import('./localGguf')
       nextEngine = new Engine()
       localEngineRef.current = nextEngine
@@ -342,6 +344,7 @@ export default function App() {
       }
       if (localEngineRef.current === nextEngine) localEngineRef.current = null
       setLoadedGgufId(null)
+      setLoadedGgufContext(null)
       setLocalGgufStatus('Falha ao carregar o modelo.')
       const errorMessage = cause instanceof Error ? cause.message : 'Não foi possível abrir o arquivo GGUF neste navegador.'
       setError(errorMessage)
@@ -352,6 +355,7 @@ export default function App() {
   }
 
   const importLocalGguf = async (files: File[]) => {
+    if (isLoading || isGeneratingEdit) return
     setLocalGgufLoading(true)
     setError('')
     try {
@@ -370,6 +374,7 @@ export default function App() {
   }
 
   const loadSavedGguf = async (modelId: string) => {
+    if (isLoading || isGeneratingEdit) return
     setLocalGgufLoading(true)
     try {
       const files = await loadLocalGgufFilesById(modelId)
@@ -382,6 +387,7 @@ export default function App() {
   }
 
   const removeLocalGguf = async (modelId: string) => {
+    if (isLoading || isGeneratingEdit) return
     setError('')
     try {
       if (loadedGgufId === modelId && localEngineRef.current) {
@@ -451,8 +457,14 @@ export default function App() {
     setLastRoute(decision)
     try {
       const original = await readProjectFile(selectedFile)
-      if (decision.candidate.source === 'gguf' && original.length > 3000) {
-        throw new Error('Este arquivo é grande demais para o contexto de 2048 tokens configurado no GGUF. Tente uma alteração menor ou use uma API compatível.')
+      const editorContext = decision.candidate.source === 'gguf'
+        && loadedGgufId === decision.candidate.id
+        && loadedGgufContext
+        ? loadedGgufContext
+        : localGgufContext
+      const maxLocalEditCharacters = Math.max(500, Math.floor((editorContext - 1024) * 2.6) - 350)
+      if (decision.candidate.source === 'gguf' && original.length > maxLocalEditCharacters) {
+        throw new Error(`Este arquivo é grande demais para o contexto de ${editorContext} tokens configurado no GGUF. Tente uma alteração menor, aumente o contexto ou use uma API compatível.`)
       }
       const promptMessages = [
         {
@@ -656,18 +668,25 @@ export default function App() {
     try {
       let response = ''
       const localModelSelected = decision.candidate.source === 'gguf'
-      const documentBudget = localModelSelected ? Math.floor(localGgufContext * 3 * 0.25) : 10500
+      const selectedGgufContext = decision.candidate.source === 'gguf'
+        && loadedGgufId === decision.candidate.id
+        && loadedGgufContext
+        ? loadedGgufContext
+        : localGgufContext
+      const promptLimit = localModelSelected
+        ? Math.floor((selectedGgufContext - 640) * 3 * 0.8)
+        : 0
+      const documentBudget = localModelSelected ? Math.floor(promptLimit * 0.3) : 10500
       const documentContext = buildDocumentContext(relevantDocuments, documentBudget)
       let chatHistory = [
         ...(documentContext ? [{ role: 'system' as const, content: documentContext }] : []),
         ...history.map(({ role, content }) => ({ role, content })),
       ]
       if (localModelSelected) {
-        const promptLimit = Math.floor(localGgufContext * 3 * 0.7)
         const conversationLimit = promptLimit - documentContext.length - 400
         const latestUserMessage = history.at(-1)
         if (latestUserMessage && latestUserMessage.content.length > conversationLimit) {
-          throw new Error(`Sua mensagem excede o contexto configurado de ${localGgufContext} tokens. Aumente o contexto ou envie uma mensagem menor.`)
+          throw new Error(`Sua mensagem excede o contexto configurado de ${selectedGgufContext} tokens. Aumente o contexto ou envie uma mensagem menor.`)
         }
         let remaining = conversationLimit
         const recent: typeof history = []
@@ -1067,7 +1086,7 @@ export default function App() {
                         if (selectedFiles.length) void importLocalGguf(selectedFiles)
                       }}
                     />
-                    <button className="discover-button" type="button" onClick={() => localFileInputRef.current?.click()} disabled={localGgufLoading || isLoading}>
+                    <button className="discover-button" type="button" onClick={() => localFileInputRef.current?.click()} disabled={localGgufLoading || isLoading || isGeneratingEdit}>
                       {localGgufLoading ? <><LoaderCircle size={15} className="spin" /> {localGgufStatus || 'Carregando modelo…'}</> : <><Cpu size={15} /> Escolher GGUF no celular ou computador</>}
                     </button>
                     <p className="field-note">O arquivo é lido e guardado somente neste aparelho. Nenhum modelo é enviado a um servidor. Para modelos divididos, selecione todas as partes GGUF de uma vez.</p>
@@ -1081,10 +1100,10 @@ export default function App() {
                             <span>{formatBytes(item.totalBytes)} · {item.files.length} {item.files.length === 1 ? 'arquivo' : 'partes'} · salvo neste aparelho</span>
                             {isLoaded && <span className="local-model-ready"><Check size={12} /> Carregado na memória {localGgufUsesGpu ? '· WebGPU' : '· CPU'}</span>}
                           </div>
-                          <button className="model-load-button" type="button" onClick={() => void loadSavedGguf(item.id)} disabled={localGgufLoading || isLoading || isLoaded}>
+                          <button className="model-load-button" type="button" onClick={() => void loadSavedGguf(item.id)} disabled={localGgufLoading || isLoading || isGeneratingEdit || isLoaded}>
                             {localGgufLoading && !isLoaded ? <LoaderCircle size={14} className="spin" /> : 'Carregar'}
                           </button>
-                          <button className="model-remove-button" type="button" onClick={() => void removeLocalGguf(item.id)} disabled={localGgufLoading || isLoading} aria-label={`Remover modelo ${item.files[0]?.name ?? item.id}`}><Trash2 size={14} /></button>
+                          <button className="model-remove-button" type="button" onClick={() => void removeLocalGguf(item.id)} disabled={localGgufLoading || isLoading || isGeneratingEdit} aria-label={`Remover modelo ${item.files[0]?.name ?? item.id}`}><Trash2 size={14} /></button>
                         </div>
                       )
                     })}
@@ -1112,7 +1131,7 @@ export default function App() {
                     <label htmlFor="api-key" className="secondary-label">CHAVE OPCIONAL</label>
                     <div className="url-input-wrap"><LockKeyhole size={15} /><input id="api-key" type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Deixe vazio se não houver autenticação" /></div>
                     <label className="api-key-persistence"><input type="checkbox" checked={rememberApiKey} onChange={(event) => setRememberApiKey(event.target.checked)} /> Manter chave salva neste dispositivo</label>
-                    <p className="field-note">Por padrão, a chave fica apenas na sessão atual e é apagada ao fechar o navegador. Ao marcar esta opção, ela será guardada no armazenamento local do navegador.</p>
+                    <p className="field-note">Por padrão, a chave fica apenas nesta aba e é apagada ao fechá-la. Ao marcar esta opção, ela será guardada no armazenamento local do navegador.</p>
                     <p className="field-note">Funciona com llama.cpp server e servidores que implementem <code>/v1/models</code> e <code>/v1/chat/completions</code>.</p>
                     <button className="discover-button" onClick={discoverCompatibleModels} disabled={isDiscovering || !compatibleUrl.trim()}>
                       {isDiscovering ? <><LoaderCircle size={15} className="spin" /> Testando servidor...</> : <><Radio size={15} /> Importar modelos da API</>}

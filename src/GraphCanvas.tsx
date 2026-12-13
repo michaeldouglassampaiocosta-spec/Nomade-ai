@@ -21,11 +21,9 @@ export default function GraphCanvas({ graph, selectedId, onSelect }: GraphCanvas
   const sceneGroupRef = useRef<THREE.Group | null>(null)
   const selectRef = useRef(onSelect)
   const selectedRef = useRef(selectedId)
-  const graphRef = useRef(graph)
   const weightsRef = useRef(new Map<string, number>())
   selectRef.current = onSelect
   selectedRef.current = selectedId
-  graphRef.current = graph
 
   useEffect(() => {
     const host = hostRef.current
@@ -63,63 +61,6 @@ export default function GraphCanvas({ graph, selectedId, onSelect }: GraphCanvas
           else object.material.dispose()
         }
       }
-    }
-
-    const renderGraph = (nextGraph: MemoryGraph) => {
-      clearGraph()
-      weightsRef.current = new Map(nextGraph.nodes.map((node) => [node.id, node.weight]))
-      const positions = new Map<string, THREE.Vector3>()
-      const count = Math.max(nextGraph.nodes.length, 1)
-      nextGraph.nodes.forEach((node, index) => {
-        const angle = index * Math.PI * (3 - Math.sqrt(5))
-        const radius = 3.2 * Math.sqrt((index + 0.5) / count)
-        positions.set(
-          node.id,
-          new THREE.Vector3(Math.cos(angle) * radius, Math.sin(angle) * radius * 0.68, Math.sin(angle * 0.7) * 0.8),
-        )
-      })
-
-      for (const edge of nextGraph.edges) {
-        const source = positions.get(edge.source)
-        const target = positions.get(edge.target)
-        if (!source || !target) continue
-        const geometry = new THREE.BufferGeometry().setFromPoints([source, target])
-        const material = new THREE.LineBasicMaterial({ color: '#587365', transparent: true, opacity: 0.38 })
-        const line = new THREE.Line(geometry, material)
-        line.userData.edgeId = edge.id
-        group.add(line)
-      }
-
-      nextGraph.nodes.forEach((node) => {
-        const color = colors[node.kind] ?? '#9be3be'
-        const sphere = new THREE.Mesh(
-          new THREE.SphereGeometry(0.11, 24, 24),
-          new THREE.MeshStandardMaterial({
-            color,
-            emissive: color,
-            emissiveIntensity: 0.7,
-            roughness: 0.35,
-            metalness: 0.15,
-          }),
-        )
-        sphere.position.copy(positions.get(node.id)!)
-        sphere.scale.setScalar(0.8 + node.weight * 0.65)
-        sphere.userData.nodeId = node.id
-        group.add(sphere)
-
-        const glow = new THREE.Sprite(
-          new THREE.SpriteMaterial({
-            color,
-            transparent: true,
-            opacity: 0.16 + node.weight * 0.12,
-            depthWrite: false,
-          }),
-        )
-        glow.position.copy(sphere.position)
-        glow.scale.set(0.75 + node.weight * 0.6, 0.75 + node.weight * 0.6, 1)
-        glow.userData.nodeId = node.id
-        group.add(glow)
-      })
     }
 
     const resize = () => {
@@ -203,7 +144,6 @@ export default function GraphCanvas({ graph, selectedId, onSelect }: GraphCanvas
       })
       renderer.render(scene, camera)
     }
-    renderGraph(graphRef.current)
     animate()
 
     return () => {

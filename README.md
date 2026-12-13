@@ -8,14 +8,14 @@ NÔMADE é um app web progressivo para conversar com modelos GGUF no próprio na
 
 - Interface responsiva em português, instalável como PWA.
 - Sala de Pensamento com grafo 3D interativo: arraste para girar, use o scroll para aproximar e selecione nós para reforçar, suavizar, conectar ou podar.
-- Memórias guardadas localmente no IndexedDB; conversas e preferências guardadas no armazenamento local do navegador.
+- Memórias e histórico de conversas guardados localmente no IndexedDB; preferências guardadas no armazenamento do navegador.
 - Importação de arquivos `.gguf` locais (incluindo shards selecionados juntos), persistência no IndexedDB e inferência com WebAssembly/WebGPU sem servidor de inferência.
 - Conector Ollama com descoberta de modelos e respostas em streaming.
 - Conector de streaming para servidores llama.cpp e APIs compatíveis.
 - Vigia classifica pedidos e prioriza APIs conectadas; desativando essa opção, usa apenas o GGUF local carregado.
 - Biblioteca persistente local para texto, código, PDF e OCR em imagens; trechos relevantes podem ser adicionados ao contexto da conversa.
 - Backup criptografado de conversas, grafo e biblioteca para restauração manual em outro navegador/aparelho.
-- Modo demonstração sem motor conectado e shell do app disponível offline após a primeira carga.
+- Modo demonstração sem motor conectado e app disponível offline após a primeira carga; o shell e os recursos necessários ao GGUF são pré-armazenados, enquanto os arquivos opcionais de OCR são armazenados quando usados.
 - Indicador de conectividade e detecção básica de memória do dispositivo quando o navegador expõe essa informação.
 
 ## Executar localmente
@@ -42,13 +42,13 @@ O mesmo PWA funciona em Android e PC. Para instalar, abra `https://michaeldougla
 
 Abra **Motores → GGUF no aparelho → Escolher GGUF no celular ou computador** e selecione o arquivo `.gguf`. Para modelos divididos em partes, escolha todas as partes numeradas de uma vez. O modelo fica no IndexedDB local; depois de carregado uma vez, o app pode reabri-lo sem internet. O arquivo não é enviado para o GitHub nem para um serviço de inferência.
 
-O NÔMADE não impõe um limite artificial de tamanho ou de número de parâmetros. O modelo ainda precisa caber no armazenamento e na memória disponíveis e ser compatível com llama.cpp/WebAssembly. O navegador pode encerrar processos que excedam seus próprios limites. Contexto inicial: 2048 tokens; WebGPU é tentado quando disponível, com fallback para CPU. Modelos maiores podem exigir um computador com muita memória e navegador/host que permitam memória WebAssembly multi-thread.
+O NÔMADE não impõe um limite artificial de tamanho ou de número de parâmetros. O modelo ainda precisa caber no armazenamento e na memória disponíveis e ser compatível com llama.cpp/WebAssembly. O navegador pode encerrar processos que excedam seus próprios limites. Contexto inicial: 2048 tokens; em **Motores → GGUF no aparelho** é possível escolher 2048, 4096 ou 8192 tokens e recarregar o modelo. Contextos maiores consomem mais RAM. Documentos e histórico recente são limitados ao contexto escolhido. WebGPU é tentado quando disponível, com fallback para CPU. Modelos maiores podem exigir um computador com muita memória e navegador/host que permitam memória WebAssembly multi-thread.
 
 ## Biblioteca local e arquivos
 
 Em **Memória → Biblioteca de conhecimento**, importe texto e código (`.txt`, `.md`, `.csv`, `.json`, `.py`, `.js`, `.ts`, `.html`, `.css`, `.sql` e outros formatos listados no seletor), PDFs e imagens PNG/JPG/WEBP/BMP. PDFs são extraídos localmente; imagens passam por OCR local em português. O conteúdo é armazenado no IndexedDB, pesquisável e trechos relacionados podem ser incluídos na próxima conversa. Arquivos Python são lidos como texto e **nunca executados**. O conteúdo original de imagens não é mantido, apenas o texto reconhecido.
 
-O armazenamento persiste no perfil do navegador enquanto os dados do site não forem apagados. Desinstalar o PWA ou limpar os dados pode remover a biblioteca. Para restaurá-la, crie um **backup criptografado** na Sala de Pensamento e guarde o arquivo fora do app; use a mesma senha ao restaurar. O backup inclui grafo, conversas e textos indexados, mas não inclui GGUFs, chaves ou configuração de API. Não há login/sincronização por e-mail: isso exige um serviço de backend próprio.
+O armazenamento persiste no perfil do navegador enquanto os dados do site não forem apagados. Desinstalar o PWA ou limpar os dados pode remover a biblioteca. O histórico é salvo no IndexedDB, com migração automática do histórico antigo que estava no `localStorage`. Para restaurar dados, crie um **backup criptografado** na Sala de Pensamento e guarde o arquivo fora do app; use a mesma senha ao restaurar. O backup inclui grafo, conversas e textos indexados, mas não inclui GGUFs, chaves ou configuração de API. Não há login/sincronização por e-mail: isso exige um serviço de backend próprio.
 
 ## Propor e aprovar edições de código
 
@@ -69,7 +69,9 @@ No app, abra **Motores**, informe o endereço do Ollama e escolha **Procurar mod
 
 ## Conectar llama.cpp ou API compatível
 
-Na aba **Motores**, escolha **llama.cpp / API compatível** e informe a base da API, por exemplo `http://192.168.1.20:8080`. Depois clique em **Importar modelos da API**. O servidor precisa oferecer `GET /v1/models` e streaming em `POST /v1/chat/completions`. O Vigia prioriza APIs conectadas por padrão; desmarque **Priorizar APIs conectadas** para forçar o GGUF local. Confirme se a URL é local ou remota: quando uma API é escolhida, ela recebe a mensagem e os trechos de arquivos locais que forem relevantes.
+Na aba **Motores**, escolha **llama.cpp / API compatível** e informe a base da API, por exemplo `http://192.168.1.20:8080`. Depois clique em **Importar modelos da API**. O servidor precisa oferecer `GET /v1/models` e streaming em `POST /v1/chat/completions`. O Vigia prioriza APIs conectadas por padrão; desmarque **Priorizar APIs conectadas** para forçar o GGUF local. A chave da API fica apenas na sessão da aba por padrão; marque **Manter chave salva neste dispositivo** para persistí-la no armazenamento local. Confirme se a URL é local ou remota: quando uma API é escolhida, ela recebe a mensagem e os trechos de arquivos locais que forem relevantes.
+
+O grafo não cria mais nós automáticos para cada turno da conversa. Use **Salvar na memória** em uma mensagem para adicioná-la ao grafo manualmente. A busca da biblioteca usa correspondência por termos completos e BM25 local, evitando falsos positivos por substring.
 
 ## Privacidade e limites
 

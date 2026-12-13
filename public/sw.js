@@ -7,20 +7,17 @@ const APP_SHELL = [
 ]
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then((cache) => cache.addAll(APP_SHELL))
-      .then(() => self.skipWaiting()),
-  )
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(APP_SHELL)))
 })
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))),
+      Promise.all(keys
+        .filter((key) => key.startsWith('nomade-shell-') && key !== CACHE)
+        .map((key) => caches.delete(key))),
     ),
   )
-  self.clients.claim()
 })
 
 self.addEventListener('fetch', (event) => {
@@ -33,7 +30,8 @@ self.addEventListener('fetch', (event) => {
   ) return
 
   event.respondWith((async () => {
-    const cached = await caches.match(request)
+    const cache = await caches.open(CACHE)
+    const cached = await cache.match(request)
     if (cached) return cached
 
     try {
@@ -43,13 +41,13 @@ self.addEventListener('fetch', (event) => {
         || url.pathname.endsWith('/wllama.wasm')
         || url.pathname.endsWith('/pdf.worker.min.mjs')
       if (response.ok && isRuntimeAsset) {
-        event.waitUntil(caches.open(CACHE).then((cache) => cache.put(request, response.clone())))
+        event.waitUntil(cache.put(request, response.clone()))
       }
       return response
     } catch (error) {
       if (request.mode === 'navigate') {
-        const shell = await caches.match(new URL('index.html', BASE_URL).href)
-          ?? await caches.match(BASE_URL.href)
+        const shell = await cache.match(new URL('index.html', BASE_URL).href)
+          ?? await cache.match(BASE_URL.href)
         if (shell) return shell
       }
       throw error

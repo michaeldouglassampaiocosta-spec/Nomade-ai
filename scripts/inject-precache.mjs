@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 
@@ -20,11 +21,21 @@ const collectAssets = (directory, prefix = '') => {
 }
 collectAssets(join(outputDirectory, 'assets'), 'assets')
 
+const contentHash = createHash('sha256')
 for (const file of precacheFiles) {
-  readFileSync(join(outputDirectory, file))
+  contentHash.update(file).update(readFileSync(join(outputDirectory, file)))
 }
 
 const worker = readFileSync(workerPath, 'utf8')
 const marker = 'const BUILD_ASSETS = []'
 if (!worker.includes(marker)) throw new Error('O marcador de pré-cache não foi encontrado em public/sw.js.')
-writeFileSync(workerPath, worker.replace(marker, `const BUILD_ASSETS = ${JSON.stringify(precacheFiles)}`))
+const cacheMarker = "const CACHE = 'nomade-shell-v3'"
+if (!worker.includes(cacheMarker)) throw new Error('O marcador da versão do cache não foi encontrado em public/sw.js.')
+contentHash.update(worker)
+const cacheVersion = contentHash.digest('hex').slice(0, 12)
+writeFileSync(
+  workerPath,
+  worker
+    .replace(marker, `const BUILD_ASSETS = ${JSON.stringify(precacheFiles)}`)
+    .replace(cacheMarker, `const CACHE = 'nomade-shell-${cacheVersion}'`),
+)
