@@ -48,54 +48,34 @@ export async function listLocalDocuments(): Promise<LocalDocument[]> {
   })
 }
 
-export async function saveLocalDocument(document: LocalDocument): Promise<void> {
-  const db = await openDatabase()
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(STORE, 'readwrite')
-    transaction.objectStore(STORE).put(document)
-    transaction.oncomplete = () => {
-      resolve()
-      db.close()
-    }
-    transaction.onerror = () => {
-      reject(transaction.error ?? new Error('Não foi possível salvar o documento local.'))
-      db.close()
-    }
-  })
+export function saveLocalDocument(document: LocalDocument): Promise<void> {
+  return writeDocuments((store) => store.put(document))
 }
 
-export async function replaceLocalDocuments(documents: LocalDocument[]): Promise<void> {
-  const db = await openDatabase()
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(STORE, 'readwrite')
-    const store = transaction.objectStore(STORE)
+export function replaceLocalDocuments(documents: LocalDocument[]): Promise<void> {
+  return writeDocuments((store) => {
     store.clear()
     documents.forEach((item) => store.put(item))
-    transaction.oncomplete = () => {
-      resolve()
-      db.close()
-    }
-    transaction.onerror = () => {
-      reject(transaction.error ?? new Error('Não foi possível restaurar a biblioteca local.'))
-      db.close()
-    }
   })
 }
 
-export async function deleteLocalDocument(id: string): Promise<void> {
+export function deleteLocalDocument(id: string): Promise<void> {
+  return writeDocuments((store) => store.delete(id))
+}
+
+async function writeDocuments(write: (store: IDBObjectStore) => void): Promise<void> {
   const db = await openDatabase()
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(STORE, 'readwrite')
-    transaction.objectStore(STORE).delete(id)
-    transaction.oncomplete = () => {
-      resolve()
-      db.close()
+  return new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(STORE, 'readwrite', { durability: 'strict' })
+    transaction.oncomplete = () => resolve()
+    transaction.onabort = () => reject(transaction.error ?? new Error('Não foi possível atualizar a biblioteca local.'))
+    try {
+      write(transaction.objectStore(STORE))
+    } catch (cause) {
+      transaction.abort()
+      reject(cause)
     }
-    transaction.onerror = () => {
-      reject(transaction.error ?? new Error('Não foi possível remover o documento local.'))
-      db.close()
-    }
-  })
+  }).finally(() => db.close())
 }
 
 export async function readLocalDocument(file: File): Promise<LocalDocument> {

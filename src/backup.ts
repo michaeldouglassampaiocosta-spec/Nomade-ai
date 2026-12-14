@@ -1,17 +1,11 @@
 import type { ChatMessage, MemoryGraph } from './types'
 import type { LocalDocument } from './documentMemory'
+import { BACKUP_TYPE, parseEncryptedBackup, type EncryptedBackup } from './backupFormat'
 
 export interface BackupPayload {
   graph: MemoryGraph
   messages: ChatMessage[]
   documents: LocalDocument[]
-}
-
-interface EncryptedBackup {
-  version: 1
-  salt: string
-  iv: string
-  ciphertext: string
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -37,6 +31,24 @@ async function deriveKey(password: string, salt: Uint8Array): Promise<CryptoKey>
   )
 }
 
+function validPayload(value: unknown): value is BackupPayload {
+  if (!value || typeof value !== 'object') return false
+  const { graph, messages, documents } = value as Partial<BackupPayload>
+  if (!Array.isArray(graph?.nodes) || !Array.isArray(graph?.edges) || !Array.isArray(messages) || !Array.isArray(documents)) return false
+  const kinds = ['conceito', 'memória', 'raciocínio', 'ferramenta', 'interação']
+  const uniqueIds = (items: { id: string }[]) => items.every((item) => item && typeof item.id === 'string' && item.id)
+    && new Set(items.map((item) => item.id)).size === items.length
+  if (!uniqueIds(graph.nodes) || !uniqueIds(graph.edges) || !uniqueIds(messages) || !uniqueIds(documents)) return false
+  const nodeIds = new Set(graph.nodes.map((node) => node.id))
+  const validWeight = (weight: number) => Number.isFinite(weight) && weight >= 0 && weight <= 1
+  return graph.nodes.every((node) => typeof node.label === 'string' && kinds.includes(node.kind) && validWeight(node.weight) && Number.isFinite(node.createdAt))
+    && graph.edges.every((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target) && validWeight(edge.weight))
+    && messages.every((message) => (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string' && Number.isFinite(message.timestamp))
+    && documents.every((document) => typeof document.name === 'string' && typeof document.type === 'string'
+      && typeof document.content === 'string' && Number.isFinite(document.size) && Number.isFinite(document.createdAt)
+      && ['texto', 'PDF', 'OCR'].includes(document.readAs))
+}
+
 export async function encryptBackup(payload: BackupPayload, password: string): Promise<Blob> {
   if (!crypto.subtle) throw new Error('A criptografia segura exige HTTPS ou localhost.')
   const salt = crypto.getRandomValues(new Uint8Array(16))
@@ -53,17 +65,15 @@ export async function encryptBackup(payload: BackupPayload, password: string): P
     iv: toBase64(iv),
     ciphertext: toBase64(new Uint8Array(ciphertext)),
   }
-  return new Blob([JSON.stringify(backup)], { type: 'application/vnd.nomade.backup+json' })
+  return new Blob([JSON.stringify(backup)], { type: BACKUP_TYPE })
 }
 
-export async function decryptBackup(file: File, password: string): Promise<BackupPayload> {
+export async function decryptBackup(file: Blob, password: string): Promise<BackupPayload> {
   if (!crypto.subtle) throw new Error('A criptografia segura exige HTTPS ou localhost.')
-  const raw = JSON.parse(await file.text()) as Partial<EncryptedBackup>
-  if (raw.version !== 1 || typeof raw.salt !== 'string' || typeof raw.iv !== 'string' || typeof raw.ciphertext !== 'string') {
-    throw new Error('O arquivo não é um backup NÔMADE reconhecido.')
-  }
+  const raw = parseEncryptedBackup(await file.text())
   if (!password) throw new Error('Informe a senha do backup.')
 
+  let payload: unknown
   try {
     const key = await deriveKey(password, fromBase64(raw.salt))
     const plaintext = await crypto.subtle.decrypt(
@@ -71,14 +81,10 @@ export async function decryptBackup(file: File, password: string): Promise<Backu
       key,
       fromBase64(raw.ciphertext),
     )
-    const payload = JSON.parse(new TextDecoder().decode(plaintext)) as Partial<BackupPayload>
-    if (!payload.graph || !Array.isArray(payload.graph.nodes) || !Array.isArray(payload.graph.edges) ||
-      !Array.isArray(payload.messages) || !Array.isArray(payload.documents)) {
-      throw new Error('O conteúdo do backup está incompleto.')
-    }
-    return payload as BackupPayload
-  } catch (cause) {
-    if (cause instanceof Error && cause.message === 'O conteúdo do backup está incompleto.') throw cause
+    payload = JSON.parse(new TextDecoder().decode(plaintext))
+  } catch {
     throw new Error('Senha incorreta ou backup danificado.')
   }
+  if (!validPayload(payload)) throw new Error('O conteúdo do backup está incompleto ou inválido.')
+  return payload
 }
