@@ -56,7 +56,13 @@ O NÔMADE não impõe um limite artificial de tamanho ou de número de parâmetr
 
 Em **Memória → Biblioteca de conhecimento**, importe texto e código (`.txt`, `.md`, `.csv`, `.json`, `.py`, `.js`, `.ts`, `.html`, `.css`, `.sql` e outros formatos listados no seletor), PDFs e imagens PNG/JPG/WEBP/BMP. PDFs são extraídos localmente; imagens passam por OCR local em português. O conteúdo é armazenado no IndexedDB, pesquisável e trechos relacionados podem ser incluídos na próxima conversa. Arquivos Python são lidos como texto e **nunca executados**. O conteúdo original de imagens não é mantido, apenas o texto reconhecido.
 
-O armazenamento persiste no perfil do navegador enquanto os dados do site não forem apagados. Desinstalar o PWA ou limpar os dados pode remover a biblioteca. O histórico é salvo no IndexedDB, com migração automática do histórico antigo que estava no `localStorage`. Para restaurar dados, crie um **backup criptografado** na Sala de Pensamento e guarde o arquivo fora do app; use a mesma senha ao restaurar. O backup inclui grafo, conversas e textos indexados, mas não inclui GGUFs, chaves ou configuração de API. Não há login/sincronização por e-mail: isso exige um serviço de backend próprio.
+Na **Sala de pensamento**, as três camadas de memória funcionam juntas:
+
+- **Trabalho (RAM):** o grafo é carregado uma vez para a visualização 3D. Nós e conexões relevantes entram no contexto do chat sem consultas ao disco ou à nuvem. O GGUF recebe esse contexto no aparelho; para enviá-lo a uma API configurada, autorize no chat. A autorização vale só para a sessão atual.
+- **Local (IndexedDB):** o app grava grafo e chat em `nomade-memory` e os textos indexados em `nomade-knowledge`. Uma mensagem enviada é gravada antes de chamar o motor, e respostas em andamento recebem pontos de salvamento. O `localStorage` fica reservado às preferências e à migração do histórico legado. Use **Proteger armazenamento local** para pedir persistência ao navegador. Limpar os dados do site, desinstalar o PWA ou perder o aparelho pode remover a cópia local.
+- **Espelho opcional (PostgreSQL da Netlify):** use **Abrir espelho na nuvem**, entre com uma conta confirmada por e-mail e escolha **Enviar cópia**, **Restaurar da nuvem** ou **Apagar cópia remota**. A nuvem guarda somente a última cópia de cada conta, com limite de 4 MiB, e não é acessada em segundo plano. Restaurar substitui a memória deste aparelho após confirmação. A senha da conta não é a senha do backup, e redefinir a senha da conta não recupera a da cópia.
+
+O backup por arquivo continua disponível sem conta e sem internet, inclusive para cópias maiores. Tanto o arquivo quanto a cópia na nuvem são criptografados no aparelho e incluem grafo, histórico e textos indexados, mas não os arquivos originais, GGUFs, chaves ou configuração de API. Guarde a senha de criptografia: sem ela não é possível restaurar o conteúdo.
 
 ## Propor e aprovar edições de código
 
@@ -87,7 +93,7 @@ O grafo não cria mais nós automáticos para cada turno da conversa. Use **Salv
 
 ## Privacidade e limites
 
-O NÔMADE não inclui modelos de linguagem nem envia dados a um servidor NÔMADE. O GGUF e a detecção facial são processados no aparelho; APIs recebem mensagens e trechos de código/documentos no endereço configurado, que pode ser local ou remoto. A câmera só é ativada após ação explícita e seus quadros não são enviados nem persistidos. Sem motor disponível, o app não gera uma resposta de IA.
+O NÔMADE não inclui modelos de linguagem. O GGUF e a detecção facial são processados no aparelho. APIs recebem mensagens e trechos de código/documentos no endereço configurado, que pode ser local ou remoto, e só recebem nós e conexões do grafo se você autorizar. O espelho na nuvem recebe apenas a cópia criptografada escolhida manualmente. A câmera só é ativada após ação explícita e seus quadros não são enviados nem persistidos. Sem motor disponível, o app não gera uma resposta de IA.
 
 Não há garantia de que todo arquivo/modelo funcione em todo navegador. Armazenamento local e memória disponíveis variam por aparelho; mantenha cópias dos seus GGUFs fora do navegador. O PWA não instala modelos de terceiros: você escolhe o arquivo local. Não executa ferramentas do sistema.
 

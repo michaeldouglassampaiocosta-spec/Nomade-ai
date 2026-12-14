@@ -63,24 +63,8 @@ export async function loadChat(): Promise<ChatMessage[] | null> {
   return messages
 }
 
-export async function saveChat(messages: ChatMessage[]): Promise<void> {
-  const db = await openDatabase()
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(CHAT_STORE, 'readwrite')
-    transaction.objectStore(CHAT_STORE).put(messages, CHAT_KEY)
-    transaction.oncomplete = () => {
-      resolve()
-      db.close()
-    }
-    transaction.onerror = () => {
-      reject(transaction.error ?? new Error('Falha ao salvar o histórico local.'))
-      db.close()
-    }
-    transaction.onabort = () => {
-      reject(transaction.error ?? new Error('O salvamento do histórico local foi cancelado.'))
-      db.close()
-    }
-  })
+export function saveChat(messages: ChatMessage[]): Promise<void> {
+  return writeMemory([CHAT_STORE], (transaction) => transaction.objectStore(CHAT_STORE).put(messages, CHAT_KEY))
 }
 
 export async function loadGraph(): Promise<MemoryGraph> {
@@ -100,18 +84,28 @@ export async function loadGraph(): Promise<MemoryGraph> {
   })
 }
 
-export async function saveGraph(graph: MemoryGraph): Promise<void> {
-  const db = await openDatabase()
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(STORE, 'readwrite')
+export function saveGraph(graph: MemoryGraph): Promise<void> {
+  return writeMemory([STORE], (transaction) => transaction.objectStore(STORE).put(graph, GRAPH_KEY))
+}
+
+export function saveMemorySnapshot(graph: MemoryGraph, messages: ChatMessage[]): Promise<void> {
+  return writeMemory([STORE, CHAT_STORE], (transaction) => {
     transaction.objectStore(STORE).put(graph, GRAPH_KEY)
-    transaction.oncomplete = () => {
-      resolve()
-      db.close()
-    }
-    transaction.onerror = () => {
-      reject(transaction.error ?? new Error('Falha ao salvar a memória local.'))
-      db.close()
-    }
+    transaction.objectStore(CHAT_STORE).put(messages, CHAT_KEY)
   })
+}
+
+async function writeMemory(stores: string[], write: (transaction: IDBTransaction) => void): Promise<void> {
+  const db = await openDatabase()
+  return new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(stores, 'readwrite', { durability: 'strict' })
+    transaction.oncomplete = () => resolve()
+    transaction.onabort = () => reject(transaction.error ?? new Error('Não foi possível salvar a memória local.'))
+    try {
+      write(transaction)
+    } catch (cause) {
+      transaction.abort()
+      reject(cause)
+    }
+  }).finally(() => db.close())
 }

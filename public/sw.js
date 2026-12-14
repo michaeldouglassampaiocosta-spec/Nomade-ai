@@ -35,6 +35,8 @@ self.addEventListener('fetch', (event) => {
     request.method !== 'GET'
     || url.origin !== self.location.origin
     || !url.href.startsWith(BASE_URL.href)
+    || url.pathname.startsWith('/api/')
+    || url.pathname.startsWith('/.netlify/')
   ) return
 
   event.respondWith((async () => {

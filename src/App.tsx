@@ -6,10 +6,12 @@ import {
 } from 'lucide-react'
 import { listOllamaModels, streamOllama } from './ollama'
 import { listCompatibleModels, streamCompatible } from './compatible'
-import { loadChat, loadGraph, saveChat, saveGraph } from './storage'
+import { loadChat, loadGraph, saveChat, saveGraph, saveMemorySnapshot } from './storage'
 import { deleteLocalGgufById, formatBytes, listLocalGgufModels, loadLocalGgufFilesById, saveLocalGguf, sortAndValidateGgufFiles } from './localGgufStorage'
 import { buildDocumentContext, deleteLocalDocument, findRelevantDocuments, listLocalDocuments, readLocalDocument, replaceLocalDocuments, saveLocalDocument } from './documentMemory'
-import { decryptBackup, encryptBackup } from './backup'
+import { decryptBackup, encryptBackup, type BackupPayload } from './backup'
+import CloudBackup, { hasCloudAccountCallback } from './CloudBackup'
+import { buildGraphContext, indexGraph } from './graphMemory'
 import {
   applySearchReplacePatches, buildProjectSourceContext, chooseProjectDirectory, extractRelevantFileExcerpt,
   isUnexpectedlyShortProposal, readProjectFile, saveApprovedProjectEdit, unwrapGeneratedFile,
@@ -48,13 +50,14 @@ function getDeviceLabel() {
 }
 
 export default function App() {
-  const [view, setView] = useState<View>('chat')
+  const [view, setView] = useState<View>(() => hasCloudAccountCallback() ? 'memory' : 'chat')
   const [graph, setGraph] = useState<MemoryGraph>({ nodes: [], edges: [] })
   const [messages, setMessages] = useState<ChatMessage[]>(() => [localMessage()])
   const [chatStorageReady, setChatStorageReady] = useState(false)
   const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(() => new Set())
   const [input, setInput] = useState('')
   const [documents, setDocuments] = useState<LocalDocument[]>([])
+  const [documentsReady, setDocumentsReady] = useState(false)
   const [projectDirectory, setProjectDirectory] = useState<ProjectDirectory | null>(null)
   const [selectedProjectPath, setSelectedProjectPath] = useState('')
   const [projectEditInstruction, setProjectEditInstruction] = useState('')
@@ -72,6 +75,9 @@ export default function App() {
   const [isImportingDocuments, setIsImportingDocuments] = useState(false)
   const [backupPassword, setBackupPassword] = useState('')
   const [isBackupBusy, setIsBackupBusy] = useState(false)
+  const [cloudBackupOpen, setCloudBackupOpen] = useState(hasCloudAccountCallback)
+  const [backupNotice, setBackupNotice] = useState('')
+  const [allowGraphForApis, setAllowGraphForApis] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [connectionSource, setConnectionSource] = useState<string | null>(null)
   const [ollamaUrl, setOllamaUrl] = useState(() => localStorage.getItem('nomade-ollama-url') ?? 'http://localhost:11434')
@@ -107,9 +113,13 @@ export default function App() {
   const documentInputRef = useRef<HTMLInputElement>(null)
   const backupInputRef = useRef<HTMLInputElement>(null)
   const localEngineRef = useRef<LocalGgufEngine | null>(null)
+  const graphRef = useRef(graph)
+  const messagesRef = useRef(messages)
+  const restoringRef = useRef(false)
+  const graphSaveChainRef = useRef<Promise<void>>(Promise.resolve())
   const chatSaveTimerRef = useRef<number | null>(null)
+  const pendingChatRef = useRef<ChatMessage[] | null>(null)
   const chatSaveChainRef = useRef<Promise<void>>(Promise.resolve())
-  const lastChatSaveAtRef = useRef(0)
   const selectedNode = graph.nodes.find((node) => node.id === selectedId) ?? null
   const engineConnected = engineKind === 'gguf'
     ? loadedGgufId !== null
@@ -133,6 +143,9 @@ export default function App() {
     && projectDirectory.files.some((file) => file.path === 'src/localGguf.ts'),
   )
   const contextPreview = useMemo(() => findRelevantDocuments(documents, routePrompt), [documents, routePrompt])
+  const graphIndex = useMemo(() => indexGraph(graph), [graph])
+  const hasGraphContext = useMemo(() => Boolean(buildGraphContext(graphIndex, routePrompt, 1000)), [graphIndex, routePrompt])
+  const backupDisabled = !storageReady || !chatStorageReady || !documentsReady || isImportingDocuments || isLoading || isBackupBusy
   const visibleDocuments = useMemo(() => {
     const query = documentSearch.trim().toLocaleLowerCase()
     return documents.filter((item) => `${item.name} ${item.content}`.toLocaleLowerCase().includes(query))
@@ -142,6 +155,7 @@ export default function App() {
     let active = true
     loadGraph().then((loaded) => {
       if (!active) return
+      graphRef.current = loaded
       setGraph(loaded)
       setStorageReady(true)
     }).catch((cause: unknown) => {
@@ -155,7 +169,8 @@ export default function App() {
     let active = true
     loadChat().then((loaded) => {
       if (!active) return
-      setMessages(loaded?.length ? loaded : [localMessage()])
+      messagesRef.current = loaded ?? messagesRef.current
+      setMessages(messagesRef.current)
       setChatStorageReady(true)
     }).catch((cause: unknown) => {
       if (active) setError(cause instanceof Error ? cause.message : 'Não foi possível carregar o histórico local.')
@@ -178,7 +193,10 @@ export default function App() {
   useEffect(() => {
     let active = true
     listLocalDocuments().then((loaded) => {
-      if (active) setDocuments(loaded)
+      if (active) {
+        setDocuments(loaded)
+        setDocumentsReady(true)
+      }
     }).catch((cause: unknown) => {
       if (active) setError(cause instanceof Error ? cause.message : 'Não foi possível carregar a biblioteca local.')
     })
@@ -216,47 +234,59 @@ export default function App() {
     }
   }, [])
 
-  useEffect(() => {
-    if (storageReady) {
-      saveGraph(graph).catch((cause: unknown) => {
+  const updateGraph = useCallback((update: (current: MemoryGraph) => MemoryGraph) => {
+    if (!storageReady || restoringRef.current) return
+    const next = update(graphRef.current)
+    if (next === graphRef.current) return
+    graphRef.current = next
+    setGraph(next)
+    graphSaveChainRef.current = graphSaveChainRef.current.then(() => saveGraph(next))
+      .catch((cause: unknown) => {
         setError(cause instanceof Error ? cause.message : 'Não foi possível salvar a memória.')
       })
-    }
-  }, [graph, storageReady])
+  }, [storageReady])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages])
 
-  useEffect(() => {
-    if (!chatStorageReady) return
-    const persist = () => {
-      chatSaveTimerRef.current = null
-      lastChatSaveAtRef.current = Date.now()
-      chatSaveChainRef.current = chatSaveChainRef.current
-        .then(() => saveChat(messages))
-        .catch((cause: unknown) => {
-          setError(cause instanceof Error ? cause.message : 'Não foi possível salvar o histórico local.')
-        })
-    }
-
+  const flushChat = useCallback(() => {
     if (chatSaveTimerRef.current !== null) {
       window.clearTimeout(chatSaveTimerRef.current)
       chatSaveTimerRef.current = null
     }
-    if (!isLoading) {
-      persist()
-    } else {
-      const delay = Math.max(0, 1000 - (Date.now() - lastChatSaveAtRef.current))
-      chatSaveTimerRef.current = window.setTimeout(persist, delay)
+    const next = pendingChatRef.current
+    if (!next) return chatSaveChainRef.current
+    pendingChatRef.current = null
+    const write = chatSaveChainRef.current.then(() => saveChat(next))
+    chatSaveChainRef.current = write.catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível salvar o histórico local.')
+    })
+    return write
+  }, [])
+
+  const updateChat = (next: ChatMessage[], immediate = true) => {
+    messagesRef.current = next
+    setMessages(next)
+    pendingChatRef.current = next.filter((message) => message.role !== 'assistant' || message.content)
+    if (immediate) return flushChat()
+    if (chatSaveTimerRef.current === null) {
+      chatSaveTimerRef.current = window.setTimeout(() => { void flushChat().catch(() => {}) }, 1000)
     }
+    return chatSaveChainRef.current
+  }
+
+  useEffect(() => {
+    const flush = () => { void flushChat().catch(() => {}) }
+    const onVisibilityChange = () => { if (document.visibilityState === 'hidden') flush() }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
-      if (chatSaveTimerRef.current !== null) {
-        window.clearTimeout(chatSaveTimerRef.current)
-        chatSaveTimerRef.current = null
-      }
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      flush()
     }
-  }, [chatStorageReady, isLoading, messages])
+  }, [flushChat])
 
   useEffect(() => {
     localStorage.setItem('nomade-ollama-url', ollamaUrl)
@@ -609,7 +639,7 @@ export default function App() {
     const cleaned = label.trim().replace(/\s+/g, ' ')
     if (!cleaned) return
     const node: MemoryNode = { id: newId(), label: cleaned.slice(0, 48), kind, weight: 0.62, createdAt: Date.now() }
-    setGraph((current) => {
+    updateGraph((current) => {
       const existing = current.nodes.find((item) => item.label.toLocaleLowerCase() === node.label.toLocaleLowerCase())
       if (existing) {
         return {
@@ -626,16 +656,16 @@ export default function App() {
       }
     })
     return node
-  }, [])
+  }, [updateGraph])
 
   const saveConversationMemory = (message: ChatMessage) => {
-    if (!message.content.trim() || savedMessageIds.has(message.id)) return
+    if (!storageReady || restoringRef.current || !message.content.trim() || savedMessageIds.has(message.id)) return
     addMemory(message.content, message.role === 'user' ? 'interação' : 'raciocínio')
     setSavedMessageIds((current) => new Set(current).add(message.id))
   }
 
   const importDocuments = async (files: File[]) => {
-    if (files.length === 0) return
+    if (!documentsReady || !storageReady || isImportingDocuments || restoringRef.current || files.length === 0) return
     setIsImportingDocuments(true)
     setError('')
     const failures: string[] = []
@@ -643,45 +673,50 @@ export default function App() {
       try {
         const document = await readLocalDocument(file)
         await saveLocalDocument(document)
+        setDocuments((current) => [document, ...current.filter((item) => item.id !== document.id)])
         addMemory(file.name, 'memória')
       } catch (cause) {
         failures.push(`${file.name}: ${cause instanceof Error ? cause.message : 'falha ao ler o arquivo'}`)
       }
-    }
-    try {
-      setDocuments(await listLocalDocuments())
-    } catch (cause) {
-      failures.push(cause instanceof Error ? cause.message : 'Não foi possível atualizar a biblioteca.')
     }
     if (failures.length > 0) setError(failures.join(' · '))
     setIsImportingDocuments(false)
   }
 
   const removeDocument = async (id: string) => {
+    if (!documentsReady || isImportingDocuments || restoringRef.current) return
+    setIsImportingDocuments(true)
     setError('')
     try {
       await deleteLocalDocument(id)
-      setDocuments(await listLocalDocuments())
+      setDocuments((current) => current.filter((item) => item.id !== id))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível remover o documento.')
+    } finally {
+      setIsImportingDocuments(false)
     }
   }
 
+  const backupSnapshot = (): BackupPayload => ({ graph: graphRef.current, messages: messagesRef.current, documents })
+
   const exportBackup = async () => {
+    if (backupDisabled) return
     if (backupPassword.length < 12) {
       setError('Use uma senha de pelo menos 12 caracteres para proteger o backup.')
       return
     }
     setIsBackupBusy(true)
     setError('')
+    setBackupNotice('')
     try {
-      const backup = await encryptBackup({ graph, messages, documents }, backupPassword)
+      const backup = await encryptBackup(backupSnapshot(), backupPassword)
       const url = URL.createObjectURL(backup)
       const link = document.createElement('a')
       link.href = url
       link.download = `nomade-backup-${new Date().toISOString().slice(0, 10)}.nomade`
       link.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setBackupNotice('Download do backup criptografado iniciado.')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível criar o backup criptografado.')
     } finally {
@@ -689,34 +724,53 @@ export default function App() {
     }
   }
 
-  const importBackup = async (file: File) => {
-    if (!backupPassword) {
-      setError('Informe a senha usada para criptografar o backup.')
-      return
-    }
+  const restoreBackup = async (load: () => Promise<Blob>) => {
+    if (backupDisabled || restoringRef.current) return false
+    if (!backupPassword) throw new Error('Informe a senha usada para criptografar o backup.')
+    if (!window.confirm('Substituir o grafo, o histórico e os textos indexados neste aparelho pela cópia?')) return false
+    restoringRef.current = true
     setIsBackupBusy(true)
     setError('')
+    setBackupNotice('')
     try {
-      const payload = await decryptBackup(file, backupPassword)
-      await saveGraph(payload.graph)
+      const payload = await decryptBackup(await load(), backupPassword)
+      await Promise.all([graphSaveChainRef.current, chatSaveChainRef.current])
       await replaceLocalDocuments(payload.documents)
-      await saveChat(payload.messages)
-      localStorage.removeItem('nomade-chat')
+      try {
+        await saveMemorySnapshot(payload.graph, payload.messages)
+      } catch (cause) {
+        await replaceLocalDocuments(documents)
+        throw cause
+      }
+      graphRef.current = payload.graph
+      messagesRef.current = payload.messages
       setGraph(payload.graph)
-      setDocuments(payload.documents)
+      setDocuments(payload.documents.slice().sort((first, second) => second.createdAt - first.createdAt))
       setMessages(payload.messages)
+      setSavedMessageIds(new Set())
       setSelectedId(null)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível restaurar o backup.')
+      setConnectionSource(null)
+      return true
     } finally {
+      restoringRef.current = false
       setIsBackupBusy(false)
+    }
+  }
+
+  const requestLocalPersistence = async () => {
+    try {
+      const granted = await navigator.storage?.persist?.()
+      setBackupNotice(granted ? 'O navegador concedeu armazenamento persistente para este site.'
+        : 'O navegador não concedeu proteção extra. Guarde uma cópia para evitar perdas ao limpar os dados do site.')
+    } catch {
+      setBackupNotice('Não foi possível solicitar proteção extra ao navegador.')
     }
   }
 
   const sendMessage = async (event: FormEvent) => {
     event.preventDefault()
     const text = input.trim()
-    if (!text || isLoading || isGeneratingEdit || !chatStorageReady) return
+    if (!text || isLoading || isGeneratingEdit || !chatStorageReady || !storageReady || restoringRef.current) return
     if (!isOnline && !localGgufStorageReady) {
       setError('Aguarde a leitura dos modelos locais antes de enviar uma mensagem offline.')
       return
@@ -732,11 +786,11 @@ export default function App() {
     setError('')
     const userMessage: ChatMessage = { id: newId(), role: 'user', content: text, timestamp: Date.now() }
     const assistantMessage: ChatMessage = { id: newId(), role: 'assistant', content: '', timestamp: Date.now() }
-    const history = [...messages, userMessage]
-    setMessages([...history, assistantMessage])
+    const history = [...messagesRef.current, userMessage]
     setIsLoading(true)
 
     try {
+      await updateChat([...history, assistantMessage])
       let response = ''
       const localModelSelected = decision.candidate.source === 'gguf'
       const selectedGgufContext = decision.candidate.source === 'gguf'
@@ -747,14 +801,19 @@ export default function App() {
       const promptLimit = localModelSelected
         ? Math.floor((selectedGgufContext - 640) * 3 * 0.8)
         : 0
-      const documentBudget = localModelSelected ? Math.floor(promptLimit * 0.3) : 10500
+      const documentBudget = localModelSelected ? Math.floor(promptLimit * 0.25) : 10500
       const documentContext = buildDocumentContext(relevantDocuments, documentBudget)
+      const graphContext = localModelSelected || allowGraphForApis
+        ? buildGraphContext(graphIndex, text, localModelSelected ? Math.floor(promptLimit * 0.12) : 1000)
+        : ''
+      const context = [graphContext, documentContext].filter(Boolean).join('\n\n')
+      const contextMessage = context ? [{ role: 'system' as const, content: context }] : []
       let chatHistory = [
-        ...(documentContext ? [{ role: 'system' as const, content: documentContext }] : []),
+        ...contextMessage,
         ...history.map(({ role, content }) => ({ role, content })),
       ]
       if (localModelSelected) {
-        const conversationLimit = promptLimit - documentContext.length - 400
+        const conversationLimit = promptLimit - context.length - 400
         const latestUserMessage = history.at(-1)
         if (latestUserMessage && latestUserMessage.content.length > conversationLimit) {
           throw new Error(`Sua mensagem excede o contexto configurado de ${selectedGgufContext} tokens. Aumente o contexto ou envie uma mensagem menor.`)
@@ -769,16 +828,16 @@ export default function App() {
           remaining -= cost
         }
         chatHistory = [
-          ...(documentContext ? [{ role: 'system' as const, content: documentContext }] : []),
+          ...contextMessage,
           ...recent.map(({ role, content }) => ({ role, content })),
         ]
       }
       const appendChunk = (chunk: string) => {
         response += chunk
         const currentResponse = response
-        setMessages((current) => current.map((message) =>
+        void updateChat(messagesRef.current.map((message) =>
           message.id === assistantMessage.id ? { ...message, content: currentResponse } : message,
-        ))
+        ), false)
       }
       const candidate = decision.candidate
       if (candidate.source === 'gguf') {
@@ -801,16 +860,17 @@ export default function App() {
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : 'Falha ao conversar com o motor.'
       setError(reason)
-      setMessages((current) => current.map((message) =>
-        message.id === assistantMessage.id ? { ...message, content: 'Não consegui concluir a resposta do motor. Verifique a conexão e tente novamente.' } : message,
-      ))
+      void updateChat(messagesRef.current.map((message) =>
+        message.id === assistantMessage.id && !message.content ? { ...message, content: 'Não consegui concluir a resposta. Verifique o aviso e tente novamente.' } : message,
+      ), false)
     } finally {
+      await flushChat().catch(() => {})
       setIsLoading(false)
     }
   }
 
   const updateNodeWeight = (nodeId: string, amount: number) => {
-    setGraph((current) => ({
+    updateGraph((current) => ({
       ...current,
       nodes: current.nodes.map((node) => node.id === nodeId
         ? { ...node, weight: Math.max(0.05, Math.min(1, node.weight + amount)) }
@@ -819,7 +879,7 @@ export default function App() {
   }
 
   const removeNode = (nodeId: string) => {
-    setGraph((current) => ({
+    updateGraph((current) => ({
       nodes: current.nodes.filter((node) => node.id !== nodeId),
       edges: current.edges.filter((edge) => edge.source !== nodeId && edge.target !== nodeId),
     }))
@@ -828,7 +888,7 @@ export default function App() {
 
   const selectMemoryNode = (nodeId: string) => {
     if (connectionSource && connectionSource !== nodeId) {
-      setGraph((current) => {
+      updateGraph((current) => {
         const alreadyConnected = current.edges.some((edge) =>
           (edge.source === connectionSource && edge.target === nodeId) ||
           (edge.source === nodeId && edge.target === connectionSource),
@@ -896,7 +956,7 @@ export default function App() {
         </div>
 
         <div className="sidebar-bottom">
-          <div className="privacy-chip"><ShieldCheck size={14} /><span>Memória fica no aparelho</span><span className="privacy-light" /></div>
+          <div className="privacy-chip"><ShieldCheck size={14} /><span>Memória local por padrão</span><span className="privacy-light" /></div>
           <button className="profile-button" onClick={() => setView('engines')}>
             <span className="avatar">N</span><span className="profile-copy"><strong>Seu espaço</strong><small>{getDeviceLabel()}</small></span><Settings2 size={16} className="profile-settings" />
           </button>
@@ -928,7 +988,7 @@ export default function App() {
           <section className="chat-view">
             <div className="conversation-head">
               <div><div className="conversation-kicker"><span className="live-dot" /> CONVERSA SOB SEU CONTROLE</div><h1>Um lugar para pensar.</h1></div>
-              <button className="conversation-menu" aria-label="Opções da conversa" onClick={() => setMessages([localMessage()])} disabled={!chatStorageReady || isLoading}><Layers3 size={16} /><span>Nova conversa</span><ChevronDown size={14} /></button>
+              <button className="conversation-menu" aria-label="Opções da conversa" onClick={() => { void updateChat([localMessage()]).catch(() => {}) }} disabled={!chatStorageReady || isLoading || isBackupBusy}><Layers3 size={16} /><span>Nova conversa</span><ChevronDown size={14} /></button>
             </div>
             <div className="chat-scroll">
               {messages.length === 1 && messages[0].role === 'assistant' && (
@@ -950,7 +1010,7 @@ export default function App() {
                     <div className="message-body">
                       <div className="message-meta">{message.role === 'user' ? 'Você' : 'NÔMADE'}<span>{new Date(message.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span></div>
                       <div className="message-content">{message.content || (isLoading && <span className="typing-indicator"><i /><i /><i /></span>)}</div>
-                      {message.content.trim() && <button className="save-memory-button" type="button" onClick={() => saveConversationMemory(message)} disabled={savedMessageIds.has(message.id) || isLoading && message.id === messages.at(-1)?.id}>
+                      {message.content.trim() && <button className="save-memory-button" type="button" onClick={() => saveConversationMemory(message)} disabled={!storageReady || isBackupBusy || savedMessageIds.has(message.id) || isLoading && message.id === messages.at(-1)?.id}>
                         <Plus size={12} />{savedMessageIds.has(message.id) ? 'Salvo na memória' : 'Salvar na memória'}
                       </button>}
                     </div>
@@ -970,11 +1030,12 @@ export default function App() {
                     <span className="composer-separator" />
                     <span className="model-indicator"><span className={`model-dot ${displayedRoute.candidate ? 'on' : ''}`} />{displayedRoute.candidate?.model ?? 'Nenhum motor pronto'}</span>
                   </div>
-                  <div className="send-area"><span>{!chatStorageReady ? 'Carregando histórico…' : !isOnline && !localGgufStorageReady ? 'Carregando modelos locais…' : '↵ enviar'}</span><button type="submit" className="send-button" disabled={!chatStorageReady || !input.trim() || isLoading || isGeneratingEdit || !isOnline && !localGgufStorageReady} aria-label="Enviar mensagem">{isLoading ? <LoaderCircle size={16} className="spin" /> : <Send size={15} />}</button></div>
+                  <div className="send-area"><span>{!chatStorageReady || !storageReady ? 'Carregando memória…' : !isOnline && !localGgufStorageReady ? 'Carregando modelos locais…' : '↵ enviar'}</span><button type="submit" className="send-button" disabled={!chatStorageReady || !storageReady || !input.trim() || isLoading || isBackupBusy || isGeneratingEdit || !isOnline && !localGgufStorageReady} aria-label="Enviar mensagem">{isLoading ? <LoaderCircle size={16} className="spin" /> : <Send size={15} />}</button></div>
                 </div>
               </form>
               <div className="route-preview" aria-live="polite"><Activity size={12} /><span>Vigia: {displayedRoute.task} → {displayedRoute.candidate ? `${displayedRoute.candidate.source === 'gguf' ? 'GGUF local' : displayedRoute.candidate.source === 'ollama' ? 'Ollama' : 'API compatível'} · ${displayedRoute.candidate.model}` : displayedRoute.reason}{contextPreview.length > 0 ? ` · ${contextPreview.length} arquivo(s) relevante(s)` : ''}</span></div>
-              <div className="composer-note"><LockKeyhole size={11} />{displayedRoute.candidate?.source === 'gguf' ? `Mensagem${contextPreview.length ? ` e trechos de ${contextPreview.length} arquivo(s)` : ''} processados neste aparelho.` : displayedRoute.candidate ? `Mensagem${contextPreview.length ? ` e trechos de ${contextPreview.length} arquivo(s)` : ''} enviados ao endereço API configurado, que pode ser local ou remoto.` : 'Ative uma API ou carregue um GGUF para conversar com um motor.'}</div>
+              <div className="composer-note"><LockKeyhole size={11} />{displayedRoute.candidate?.source === 'gguf' ? 'Mensagem e contexto relevante são processados neste aparelho.' : displayedRoute.candidate ? 'A mensagem e os trechos relevantes de arquivos vão ao endereço da API configurada.' : 'Ative uma API ou carregue um GGUF para conversar com um motor.'}{hasGraphContext && displayedRoute.candidate?.source === 'gguf' && ' Há contexto do grafo para esta conversa.'}</div>
+              {hasGraphContext && displayedRoute.candidate && displayedRoute.candidate.source !== 'gguf' && <label className="composer-note graph-consent"><input type="checkbox" checked={allowGraphForApis} onChange={(event) => setAllowGraphForApis(event.target.checked)} /> Permitir que a API receba nós e conexões relevantes do grafo nesta sessão</label>}
             </div>
           </section>
         )}
@@ -992,30 +1053,38 @@ export default function App() {
                   event.currentTarget.value = ''
                   void importDocuments(files)
                 }} />
-                <button className="discover-button" type="button" onClick={() => documentInputRef.current?.click()} disabled={isImportingDocuments}>{isImportingDocuments ? <><LoaderCircle size={15} className="spin" /> Lendo arquivos...</> : <><Plus size={15} /> Importar arquivos</>}</button>
+                <button className="discover-button" type="button" onClick={() => documentInputRef.current?.click()} disabled={!documentsReady || !storageReady || isImportingDocuments || isBackupBusy}>{isImportingDocuments ? <><LoaderCircle size={15} className="spin" /> Atualizando arquivos…</> : <><Plus size={15} /> Importar arquivos</>}</button>
               </div>
               <input className="knowledge-search" type="search" value={documentSearch} onChange={(event) => setDocumentSearch(event.target.value)} placeholder="Buscar nos arquivos salvos" aria-label="Buscar nos arquivos da biblioteca" />
               <div className="knowledge-list">
                 {visibleDocuments.map((item) => (
                   <article className="knowledge-row" key={item.id}>
                     <div><strong>{item.name}</strong><span>{item.readAs} · {formatBytes(item.size)} · salvo neste aparelho</span><p>{item.content.slice(0, 180)}</p></div>
-                    <button className="model-remove-button" type="button" onClick={() => void removeDocument(item.id)} aria-label={`Remover ${item.name}`}><Trash2 size={14} /></button>
+                    <button className="model-remove-button" type="button" onClick={() => void removeDocument(item.id)} disabled={isImportingDocuments || isBackupBusy} aria-label={`Remover ${item.name}`}><Trash2 size={14} /></button>
                   </article>
                 ))}
                 {visibleDocuments.length === 0 && <div className="empty-memory">{documents.length ? 'Nenhum arquivo corresponde à busca.' : 'Importe textos, código Python, PDFs ou fotos para criar sua memória de arquivos.'}</div>}
               </div>
               <div className="backup-panel">
-                <div><strong>Backup criptografado</strong><p>Para restaurar após desinstalar, guarde o arquivo fora do app e use a mesma senha. Não há sincronização por conta; modelos GGUF não entram no backup.</p></div>
+                <div><strong>Backup criptografado</strong><p>Inclui grafo, conversa e textos indexados. A senha do backup nunca sai do aparelho e não pode ser recuperada. Modelos GGUF e chaves de API ficam de fora.</p></div>
                 <input type="password" value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} placeholder="Senha do backup (12+ caracteres)" autoComplete="new-password" aria-label="Senha de criptografia do backup" />
                 <input ref={backupInputRef} className="file-input-hidden" type="file" accept=".nomade,application/json,application/vnd.nomade.backup+json" aria-label="Escolher backup NÔMADE" onChange={(event) => {
                   const file = event.currentTarget.files?.[0]
                   event.currentTarget.value = ''
-                  if (file) void importBackup(file)
+                  if (file) void restoreBackup(async () => file)
+                    .then((restored) => { if (restored) setBackupNotice('Backup restaurado neste aparelho.') })
+                    .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Não foi possível restaurar o backup.'))
                 }} />
                 <div className="backup-actions">
-                  <button type="button" className="discover-button" onClick={() => void exportBackup()} disabled={isBackupBusy}>{isBackupBusy ? <><LoaderCircle size={15} className="spin" /> Preparando...</> : 'Baixar backup'}</button>
-                  <button type="button" className="router-help" onClick={() => backupInputRef.current?.click()} disabled={isBackupBusy}>Restaurar arquivo</button>
+                  <button type="button" className="discover-button" onClick={() => void exportBackup()} disabled={backupDisabled}>Baixar backup</button>
+                  <button type="button" className="router-help" onClick={() => backupInputRef.current?.click()} disabled={backupDisabled}>Restaurar arquivo</button>
+                  <button type="button" className="router-help" onClick={() => void requestLocalPersistence()}>Proteger armazenamento local</button>
                 </div>
+                {isBackupBusy && <p role="status">Processando backup…</p>}
+                {backupNotice && <p role="status">{backupNotice}</p>}
+                <div className="cloud-backup-heading"><strong>Espelho na nuvem</strong><p>Opcional e manual. A conta guarda apenas a última cópia criptografada, de até 4 MiB. Nada é sincronizado em segundo plano.</p></div>
+                <button type="button" className="router-help cloud-toggle" aria-expanded={cloudBackupOpen} onClick={() => setCloudBackupOpen(!cloudBackupOpen)}>{cloudBackupOpen ? 'Ocultar espelho' : 'Abrir espelho na nuvem'}</button>
+                {cloudBackupOpen && <CloudBackup isOnline={isOnline} disabled={backupDisabled} password={backupPassword} snapshot={backupSnapshot} restore={restoreBackup} />}
               </div>
             </section>
             <div className="graph-card">
